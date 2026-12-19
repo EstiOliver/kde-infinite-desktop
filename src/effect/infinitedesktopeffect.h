@@ -508,6 +508,8 @@ private:
     void setupWindow(KWin::EffectWindow *w);
     void adoptWindow(KWin::EffectWindow *w, bool newlyMapped);
     void forgetWindow(KWin::EffectWindow *w);
+    /// On screen messages, like the zoom level: only shown, never part of the canvas.
+    static bool isMessageWindow(KWin::EffectWindow *w);
     bool isCanvasCandidate(KWin::EffectWindow *w) const;
     ManagedWindow *record(KWin::EffectWindow *w) const;
     ManagedWindow *record(KWin::Window *window) const;
@@ -570,6 +572,8 @@ private:
     bool isFocusRescue(const ManagedWindow &window, const QRectF &from, const QRectF &to);
     /// Keeps the pointer away from all windows while the canvas moves to the one switched to.
     void updateRevealInterception();
+    /// Back to exactly 100 % when zooming ended right next to it.
+    void settleZoom();
     void finishReveal(const Canvas &canvas);
     void warpPointerTo(const QPointF &pos);
     void slotMouseChanged(const QPointF &pos, const QPointF &oldPos);
@@ -652,6 +656,7 @@ private:
     bool m_pointerFollowsReveal = false;
     bool m_revealIntercepts = false;
     QTimer m_revealTimer;
+    QTimer m_zoomSettleTimer;
     /// Tells focus that follows the mouse from switching windows with the keyboard.
     TimePoint m_lastPointerMotion;
     bool m_foreignOverlap = false;

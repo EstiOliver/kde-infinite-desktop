@@ -1161,7 +1161,9 @@ bool CanvasInputFilter::pinchGestureBegin(KWin::PointerPinchGestureBeginEvent *e
     }
     const QPointF cursor = KWin::effects->cursorPos();
     const CanvasHit hit = m_effect->hitTest(cursor, output);
-    const bool ours = canvas->navigation ? hit.kind != CanvasHit::Kind::Foreign : (gesturesEnabled() && hit.kind == CanvasHit::Kind::Nothing);
+    // With the zoom modifier held it zooms anywhere, like the wheel; else windows keep their pinch.
+    const bool modifier = settings.zoomModifiers != Qt::NoModifier && relevantModifiers(KWin::input()->keyboardModifiers()) == settings.zoomModifiers;
+    const bool ours = canvas->navigation ? hit.kind != CanvasHit::Kind::Foreign : (gesturesEnabled() && (modifier || hit.kind == CanvasHit::Kind::Nothing));
     if (!ours) {
         return false;
     }

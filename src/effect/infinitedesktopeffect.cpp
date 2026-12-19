@@ -42,6 +42,7 @@
 #include <QJsonObject>
 #include <QLineF>
 #include <QScopedValueRollback>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,9 @@ namespace
 constexpr qreal RevealMargin = 24.0;
 constexpr qreal FitMargin = 48.0;
 constexpr auto ZoomStepDuration = 150ms;
+/// Zoom levels this close to 100 % snap onto it, when zooming towards it or when left there.
+constexpr qreal ZoomSnapRange = 0.02;
+constexpr auto ZoomSettleDelay = 400ms;
 constexpr auto ActivityLinger = 700ms;
 constexpr auto MarkerLinger = 2000ms;
 constexpr qreal MarkerSize = OffscreenMarker::Size;
@@ -246,6 +250,9 @@ InfiniteDesktopEffect::InfiniteDesktopEffect()
     m_contentScaleTimer.setSingleShot(true);
     m_contentScaleTimer.setInterval(ContentScaleDelay);
     connect(&m_contentScaleTimer, &QTimer::timeout, this, &InfiniteDesktopEffect::applyContentScales);
+    m_zoomSettleTimer.setSingleShot(true);
+    m_zoomSettleTimer.setInterval(ZoomSettleDelay);
+    connect(&m_zoomSettleTimer, &QTimer::timeout, this, &InfiniteDesktopEffect::settleZoom);
     m_revealTimer.setSingleShot(true);
     connect(&m_revealTimer, &QTimer::timeout, this, [this]() {
         m_revealed.clear();
@@ -799,9 +806,16 @@ bool InfiniteDesktopEffect::isWallpaperWindow(KWin::EffectWindow *w)
     return window && window->inherits("KWin::LayerShellV1Window") && window->layer() == KWin::DesktopLayer;
 }
 
+bool InfiniteDesktopEffect::isMessageWindow(KWin::EffectWindow *w)
+{
+    // KWin's own messages come as normal windows, but let all input through.
+    const QWindow *internal = w->internalWindow();
+    return w->isOnScreenDisplay() || (internal && internal->flags().testFlag(Qt::WindowTransparentForInput));
+}
+
 bool InfiniteDesktopEffect::isCanvasCandidate(KWin::EffectWindow *w) const
 {
-    if (!w || w->isDeleted() || !w->window()) {
+    if (!w || w->isDeleted() || !w->window() || isMessageWindow(w)) {
         return false;
     }
     if (!w->isManaged() || w->isDesktop() || w->isDock() || w->isSplash() || w->isToolbar() || w->isNotification()
@@ -1981,7 +1995,11 @@ void InfiniteDesktopEffect::setZoom(Canvas &canvas, const QPointF &screenAnchor,
         return;
     }
     const Camera base = animate ? targetCamera(canvas) : canvas.camera;
-    const qreal newZoom = clampZoom(zoom, m_settings.minZoom, m_settings.maxZoom, m_settings.snapZoomToOne ? 0.02 : 0.0);
+    // Snaps on the way to 100 % only: the small steps of touchpads and high resolution wheels
+    // could not leave it otherwise.
+    const bool towardsOne = std::abs(zoom - 1.0) < std::abs(base.zoom - 1.0);
+    const qreal newZoom = clampZoom(zoom, m_settings.minZoom, m_settings.maxZoom, m_settings.snapZoomToOne && towardsOne ? ZoomSnapRange : 0.0);
+    m_zoomSettleTimer.start();
     if (std::abs(newZoom - base.zoom) < 1e-6) {
         return;
     }
@@ -1993,6 +2011,20 @@ void InfiniteDesktopEffect::setZoom(Canvas &canvas, const QPointF &screenAnchor,
         setCamera(canvas, next);
     }
     showZoomIndicator(canvas);
+}
+
+void InfiniteDesktopEffect::settleZoom()
+{
+    if (!m_settings.snapZoomToOne || !isOperational()) {
+        return;
+    }
+    for (Canvas &canvas : m_canvases) {
+        const Camera target = targetCamera(canvas);
+        KWin::LogicalOutput *output = outputOf(canvas);
+        if (output && isCurrentCanvas(canvas) && canvas.interactions == 0 && !target.isUnitZoom() && std::abs(target.zoom - 1.0) <= ZoomSnapRange) {
+            animateTo(canvas, target.zoomedAt(KWin::effects->cursorPos(), 1.0, outputRect(output)), ZoomStepDuration);
+        }
+    }
 }
 
 void InfiniteDesktopEffect::zoomBy(Canvas &canvas, const QPointF &screenAnchor, qreal factor, bool animate)
@@ -2536,7 +2568,8 @@ CanvasHit InfiniteDesktopEffect::hitTest(const QPointF &pos, KWin::LogicalOutput
     for (auto it = stack.crbegin(); it != stack.crend(); ++it) {
         KWin::EffectWindow *w = *it;
         // The wallpaper is the empty canvas: it never moves and never takes canvas gestures.
-        if (w->isDeleted() || isWallpaperWindow(w)) {
+        // On screen messages (like the zoom level, in the middle of the screen) take no input.
+        if (w->isDeleted() || isWallpaperWindow(w) || isMessageWindow(w)) {
             continue;
         }
         if (ManagedWindow *managed = record(w)) {
