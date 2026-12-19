@@ -160,6 +160,25 @@ Fensterplatz-Gedächtnis das Fenster an seinen alten Platz setzt. Aktiviert sich
 2 s nach dem Öffnen selbst, entscheidet ebenfalls nur diese Regel, nicht „Aktivierte Fenster ins Bild
 holen“. Sonst würde ein Launcher den Zoom auch bei ausgeschalteter Einstellung beenden.
 
+**Freier Platz beim Öffnen** („Neue Fenster in freien Platz öffnen“, `avoidOverlapOnOpen`): Würde ein
+neues normales Fenster andere Fenster auf seiner Canvas überdecken, verschiebt `adoptWindow` es an den
+freien Platz mit 16 px Abstand, der der Mitte der überdeckten Fenstergruppe am nächsten ist
+(`findFreeWindowSpot`). So wächst die Gruppe gleichmäßig um ihren Mittelpunkt, und die Kamera holt das Fenster
+ins Bild. Dialoge, maximierte,
+gekachelte und bildschirmgroße Fenster bleiben, wo KWin sie hinlegt. Beim Fensterplatz-Gedächtnis ersetzt
+die Regel das Versetzen um 32 px, der gemerkte Platz ist dann nur der Wunschplatz.
+
+**Fokus folgt der Maus:** Bekommt ein Fenster den Fokus, weil der Zeiger darauf kam, bewegt sich die Canvas
+nicht (`slotWindowActivated`). Sonst käme das nächste Fenster unter den Zeiger und zöge sie weiter. KWins
+„Maus zum Fokus bewegen“ (auch von Skripten benutzt) zielt bei geparkten Fenstern neben den Bildschirm;
+`slotMouseChanged` setzt den Zeiger dann dorthin, wo das Fenster zu sehen ist.
+Auch ohne solche Skripte kommt der Zeiger bei „Fokus folgt der Maus“ auf das neue Fenster, sobald es da ist
+(`finishReveal`), wenn er sonst daneben läge. Solange die Canvas dorthin unterwegs ist (`isRevealing`), bekommen Fenster unter dem Zeiger weder
+Mausbewegungen noch den Fokus.
+
+Beim Fokuswechsel schiebt KWin ein Fenster, dessen Titelleiste außerhalb liegt, auf den Bildschirm. Das ist
+kein Verschieben durch den Nutzer: `isFocusRescue` erkennt es, und das Fenster behält seinen Canvas-Platz.
+
 ### KWin-Rettungsaktionen
 
 `Workspace::updateClientArea()` ruft `checkWorkspacePosition()` für alle Fenster auf, z.B. wenn sich

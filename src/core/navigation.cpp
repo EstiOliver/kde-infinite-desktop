@@ -158,4 +158,61 @@ QPointF findFreeTileSpot(const QPointF &preferredCenter, const QSizeF &size, con
     return QPointF(preferredCenter.x() - size.width() / 2, preferredCenter.y() - size.height() / 2);
 }
 
+QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap)
+{
+    const auto isFree = [&](const QPointF &topLeft) {
+        const QRectF rect(topLeft, size);
+        return std::none_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &other) {
+            return other.adjusted(-gap, -gap, gap, gap).intersects(rect);
+        });
+    };
+    if (isFree(preferred)) {
+        return preferred;
+    }
+
+    // The group: windows in the way and everything next to them, transitively.
+    QList<QRectF> group{QRectF(preferred, size)};
+    QList<QRectF> others = occupied;
+    for (int i = 0; i < group.size(); ++i) {
+        const QRectF reach = group[i].adjusted(-2 * gap, -2 * gap, 2 * gap, 2 * gap);
+        for (int k = others.size() - 1; k >= 0; --k) {
+            if (others[k].intersects(reach)) {
+                group.append(others.takeAt(k));
+            }
+        }
+    }
+    group.removeFirst(); // the new window itself
+    QPointF middle;
+    qreal totalArea = 0;
+    for (const QRectF &rect : std::as_const(group)) {
+        const qreal area = std::max<qreal>(1.0, rect.width() * rect.height());
+        middle += rect.center() * area;
+        totalArea += area;
+    }
+    middle /= totalArea;
+
+    // The closest free spot touches an edge (plus gap) of an occupied rect, or is level with
+    // the middle.
+    QList<qreal> xs{middle.x() - size.width() / 2};
+    QList<qreal> ys{middle.y() - size.height() / 2};
+    for (const QRectF &other : occupied) {
+        xs << other.right() + gap << other.left() - gap - size.width();
+        ys << other.bottom() + gap << other.top() - gap - size.height();
+    }
+    // Right of everything is always free, so there is always a best one.
+    QPointF best = preferred;
+    qreal bestDistance = std::numeric_limits<qreal>::max();
+    for (const qreal x : std::as_const(xs)) {
+        for (const qreal y : std::as_const(ys)) {
+            const QPointF delta = QPointF(x + size.width() / 2, y + size.height() / 2) - middle;
+            const qreal distance = QPointF::dotProduct(delta, delta);
+            if (distance < bestDistance && isFree(QPointF(x, y))) {
+                best = QPointF(x, y);
+                bestDistance = distance;
+            }
+        }
+    }
+    return best;
+}
+
 } // namespace InfiniteDesktop

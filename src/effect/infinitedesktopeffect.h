@@ -79,6 +79,7 @@ struct EffectSettings
     bool revealOnActivate = true;
     RevealMode revealMode = RevealMode::Minimal;
     bool newWindowsExitZoom = true;
+    bool avoidOverlapOnOpen = true;
     bool interactWhileZoomed = true;
     bool clickZoomedWindowFocuses = true;
     bool pinOnAllDesktops = true;
@@ -233,6 +234,8 @@ struct ManagedWindow
     bool keepAboveSetByPin = false;
     /// When the window was mapped (newly opened windows only).
     std::optional<TimePoint> mappedAt;
+    /// When it last got or lost the focus (isFocusRescue()).
+    std::optional<TimePoint> focusChangedAt;
     /// Closed, kept until deleted so close animations are drawn at the right place.
     bool closed = false;
     TimePoint closedAt;
@@ -384,6 +387,8 @@ public:
         return m_windows;
     }
     /// True while a window of one screen physically reaches into another screen.
+    /// The canvas is on its way to a window that was switched to.
+    bool isRevealing(const Canvas &canvas) const;
     bool hasForeignOverlap() const
     {
         return m_foreignOverlap;
@@ -546,6 +551,10 @@ private:
     /// Puts a window (back) onto the canvas at the place where it is shown on screen right now.
     void adoptCurrentGeometry(ManagedWindow &window);
     bool isPlacementEligible(KWin::EffectWindow *w) const;
+    /// Whether a new window is moved off other windows when it opens (avoidOverlapOnOpen).
+    bool opensInFreeSpace(const ManagedWindow &window) const;
+    /// Closest spot to @p preferred where a window of @p size touches no other window on its canvas.
+    QPointF freeSpotFor(const ManagedWindow &window, const QPointF &preferred, const QSizeF &size, const Camera &reference, KWin::LogicalOutput *output) const;
     void applyPlacement(ManagedWindow &window, const WindowPlacement &placement);
     void rememberPlacement(ManagedWindow &window);
     static OutputIdentity identityOf(const KWin::LogicalOutput *output);
@@ -557,6 +566,13 @@ private:
     void slotWindowClosed(KWin::EffectWindow *w);
     void slotWindowDeleted(KWin::EffectWindow *w);
     void slotWindowActivated(KWin::EffectWindow *w);
+    /// KWin pushes a partly visible window onto the screen when the focus changes: not a move.
+    bool isFocusRescue(const ManagedWindow &window, const QRectF &from, const QRectF &to);
+    /// Keeps the pointer away from all windows while the canvas moves to the one switched to.
+    void updateRevealInterception();
+    void finishReveal(const Canvas &canvas);
+    void warpPointerTo(const QPointF &pos);
+    void slotMouseChanged(const QPointF &pos, const QPointF &oldPos);
     void slotFrameGeometryChanged(KWin::EffectWindow *w, const KWin::RectF &oldGeometry);
     void slotStartUserMovedResized(KWin::EffectWindow *w);
     void slotFinishUserMovedResized(KWin::EffectWindow *w);
@@ -629,6 +645,15 @@ private:
     };
     std::optional<ElectricBorders> m_suspendedElectricBorders;
     bool m_applyingLayout = false;
+    QPointer<KWin::EffectWindow> m_lastActive;
+    /// The activated window the canvas is moving to, until it has arrived.
+    QPointer<KWin::EffectWindow> m_revealed;
+    /// Something (a script) wanted the pointer on that window.
+    bool m_pointerFollowsReveal = false;
+    bool m_revealIntercepts = false;
+    QTimer m_revealTimer;
+    /// Tells focus that follows the mouse from switching windows with the keyboard.
+    TimePoint m_lastPointerMotion;
     bool m_foreignOverlap = false;
     bool m_rearranged = false;
     bool m_paused = false;

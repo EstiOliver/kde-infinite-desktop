@@ -18,6 +18,7 @@
 #include "wayland/seat.h"
 #include "wayland_server.h"
 #include "window.h"
+#include "workspace.h"
 
 #include <QAction>
 #include <QGuiApplication>
@@ -113,6 +114,15 @@ bool CanvasInputFilter::pointerMotion(KWin::PointerMotionEvent *event)
     }
     if (m_effect->moveState()) {
         return handleInteractiveMove(event);
+    }
+    if (m_effect->isOperational()) {
+        const Canvas *canvas = m_effect->currentCanvas(m_effect->outputContaining(event->position));
+        if (canvas && m_effect->isRevealing(*canvas)) {
+            // Switching windows: KWin still has the windows at their old places, the ones
+            // passing by neither react to the pointer nor get the focus.
+            KWin::workspace()->cancelDelayFocus();
+            return true;
+        }
     }
     if (m_effect->isOperational() && m_effect->hasForeignOverlap()) {
         if (KWin::LogicalOutput *output = m_effect->outputContaining(event->position)) {

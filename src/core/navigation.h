@@ -61,4 +61,13 @@ bool isFullyVisible(const Camera &camera, const QRectF &canvasRect, const QRectF
  */
 QPointF findFreeTileSpot(const QPointF &preferredCenter, const QSizeF &size, const QList<QRectF> &occupied, qreal gap);
 
+/**
+ * Picks the top left corner for a window of @p size that keeps at least @p gap
+ * away from every rect in @p occupied (canvas coordinates). Returns
+ * @p preferred if it is free. Otherwise the window joins the group of windows
+ * it would cover: the free spot whose center is closest to the center of that
+ * group, so that a group grows in all directions like a disc.
+ */
+QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap);
+
 } // namespace InfiniteDesktop

@@ -185,6 +185,11 @@
             <whatsthis>When a new window opens while the canvas is zoomed, zoom back to 100 % on the new window so it can be used right away. Windows that are not shown in the task bar, like splash screens of launchers, keep the zoom.</whatsthis>
             <default>true</default>
         </entry>
+        <entry name="AvoidOverlapOnOpen" type="Bool">
+            <label>Open new windows in free space</label>
+            <whatsthis>A new window that would open on top of other windows is moved next to them, as close as possible to the middle of the group, so that windows spread evenly around a central point. The canvas follows it. Dialogs stay with the window they belong to.</whatsthis>
+            <default>true</default>
+        </entry>
         <entry name="InteractWhileZoomed" type="Bool">
             <label>Use windows while zoomed out</label>
             <whatsthis>While zoomed out, clicks, scrolling and typing go to the window under the pointer, so you can quickly take a note or move a file without returning to 100 %. Drag the title bar, or any part of the window while holding Meta, to move it on the canvas; drag its edges to resize it. Double-click the title bar to return to 100 %.</whatsthis>
