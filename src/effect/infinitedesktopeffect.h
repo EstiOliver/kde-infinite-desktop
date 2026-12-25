@@ -146,6 +146,14 @@ struct Canvas
     std::optional<Camera> beforeOverview;
     std::optional<Camera> beforeHome;
     std::array<std::optional<Camera>, 4> bookmarks;
+    /// The last "Arrange Windows": where each window was and where it went (the shortcut toggles).
+    struct ArrangedWindow
+    {
+        QPointer<KWin::EffectWindow> window;
+        QPointF before;
+        QPointF after;
+    };
+    QList<ArrangedWindow> arrangement;
     /// Grid fade for the "while navigating" mode.
     qreal gridAlpha = 0.0;
     /// Visibility of the markers of windows outside the view.
@@ -456,12 +464,20 @@ public:
     void centerWindow(ManagedWindow &window, bool returnToUnitZoom = false);
     /// Shows the resize cursor for @p edges while the pointer is over a resize zone (none: normal cursor).
     void setResizeCursor(Qt::Edges edges);
+    /// Intercepts the mouse while the plugin needs it (overlays, switching windows, resize
+    /// zones) with the cursor that fits; the windows below get no pointer meanwhile. The input
+    /// filter still sees every event first.
+    void updateMouseInterception();
     /// Markers of the windows outside the view of @p canvas (empty while they are hidden).
     QList<OffscreenMarker> offscreenMarkers(const Canvas &canvas) const;
     ManagedWindow *offscreenMarkerAt(const QPointF &pos, KWin::LogicalOutput *output) const;
     /// Keeps the markers visible while the pointer is close to one of them.
     void keepMarkersNear(const QPointF &pos, KWin::LogicalOutput *output);
     void flyToWindow(ManagedWindow &window);
+    /// A click at @p pos started the canvas moving to a window. The rest of a double click
+    /// there must not stop it (isFollowUpClick()).
+    void noteGlideClick(const QPointF &pos);
+    bool isFollowUpClick(const QPointF &pos) const;
     /// The window drawn under @p pos while the canvas of @p output is zoomed out, if any.
     std::optional<ZoomedTarget> zoomedTargetAt(const QPointF &pos, KWin::LogicalOutput *output) const;
     /// Current input transformation of a window drawn zoomed out (it changes with the camera).
@@ -589,7 +605,12 @@ private:
     /// Whether a window pushes and is pushed by other windows (keepWindowsApart).
     bool keepsApart(const ManagedWindow &window) const;
     /// Pushes the windows that @p window covers to the closest free spots next to them.
-    void pushCoveredWindows(ManagedWindow &window);
+    /// @p extent: its canvas rect, if the client has not answered a resize yet (Fill Screen).
+    void pushCoveredWindows(ManagedWindow &window, std::optional<QRectF> extent = std::nullopt);
+    /// Lays out the windows of @p canvas in tidy rows, or puts them back ("Arrange Windows").
+    void toggleArrangeWindows(Canvas &canvas);
+    /// Moves a canvas window to @p canvasPos, gliding there.
+    void slideWindowTo(ManagedWindow &window, Canvas &canvas, const QPointF &canvasPos, bool place);
     /// Resizes the window to its screen's work area, or back ("Fill Screen").
     void toggleFillScreen(ManagedWindow &window);
     /// Gives a canvas window a new canvas rect; the top left corner stays whatever size the client picks.
@@ -693,6 +714,14 @@ private:
     /// Something (a script) wanted the pointer on that window.
     bool m_pointerFollowsReveal = false;
     bool m_revealIntercepts = false;
+    struct
+    {
+        TimePoint time;
+        QPointF position;
+        bool valid = false;
+    } m_glideClick;
+    /// The cursor KWin shows while the plugin intercepts the mouse (none: not intercepting).
+    std::optional<Qt::CursorShape> m_interceptCursor;
     QTimer m_revealTimer;
     QTimer m_zoomSettleTimer;
     /// Tells focus that follows the mouse from switching windows with the keyboard.

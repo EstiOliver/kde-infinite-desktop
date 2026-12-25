@@ -434,6 +434,7 @@ bool CanvasInputFilter::finishDrag(KWin::PointerButtonEvent *event)
                 const auto interval = std::chrono::milliseconds(QGuiApplication::styleHints()->mouseDoubleClickInterval());
                 if (m_lastTitleClick.window == window->effectWindow && event->timestamp - m_lastTitleClick.time <= interval) {
                     m_lastTitleClick = {};
+                    m_effect->noteGlideClick(event->position);
                     m_effect->activateAndReveal(*window, true);
                 } else {
                     m_lastTitleClick.window = window->effectWindow;
@@ -443,6 +444,7 @@ bool CanvasInputFilter::finishDrag(KWin::PointerButtonEvent *event)
             } else if (canvas->navigation && !m_effect->settings().clickZoomedWindowFocuses) {
                 KWin::effects->activateWindow(window->effectWindow);
             } else {
+                m_effect->noteGlideClick(event->position);
                 m_effect->activateAndReveal(*window, true);
             }
         } else if (!canvas->navigation) {
@@ -569,10 +571,16 @@ bool CanvasInputFilter::handleButton(KWin::PointerButtonEvent *event)
         if (ManagedWindow *target = m_effect->offscreenMarkerAt(pos, output)) {
             // A marker at the screen edge: fly to its window.
             m_effect->stopMotion(*canvas);
+            m_effect->noteGlideClick(pos);
             m_effect->flyToWindow(*target);
             m_swallowRelease = event->button;
             return true;
         }
+    }
+    if (canvas->interactions == 0 && canvas->motion.isActive() && event->button == Qt::LeftButton && m_effect->isFollowUpClick(pos)) {
+        // The rest of the double click that sent the canvas to a window: it keeps going.
+        m_swallowRelease = event->button;
+        return true;
     }
     if (canvas->interactions == 0 && (canvas->motion.isActive() || (!canvas->navigation && m_effect->isDirty(*canvas)))) {
         // The canvas is still moving (gliding, animating). KWin has already picked the

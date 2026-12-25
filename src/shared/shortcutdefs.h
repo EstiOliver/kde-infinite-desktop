@@ -43,6 +43,7 @@ enum class ShortcutAction {
     TogglePin,
     TogglePinAbove,
     FillScreen,
+    ArrangeWindows,
     ToggleEnabled,
     // Notes, groups, areas and the map
     NewNote,
