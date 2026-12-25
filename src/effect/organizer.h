@@ -248,6 +248,14 @@ private:
     QPointF m_menuCanvasPos;
     int m_menuHover = -1;
     std::unique_ptr<KWin::GLTexture> m_menuTexture;
+    /// KWin draws its cursor below whatever the effect paints on top: while an overlay is open
+    /// the platform cursor is hidden and drawn above the overlay instead (like the zoom effect).
+    bool m_cursorHidden = false;
+    std::unique_ptr<KWin::GLTexture> m_cursorTexture;
+    QPointF m_cursorHotSpot;
+    QSizeF m_cursorSize; ///< logical size
+    void setOwnCursor(bool own);
+    void paintCursor(const KWin::RenderViewport &viewport, const KWin::Region &deviceRegion);
     int m_menuTextureHover = -2;
     qreal m_menuTextureScale = 0;
     // Selection

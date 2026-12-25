@@ -85,7 +85,7 @@ const QList<ShortcutDefinition> &shortcutDefinitions()
          "windows", {QKeySequence(MetaAlt | Qt::Key_F)}},
         {ShortcutAction::ArrangeWindows, "InfiniteDesktop ArrangeWindows", kli18n("Infinite Desktop: Arrange Windows"),
          kli18n("Lay out the windows of this screen's canvas in tidy rows without overlaps, keeping their order and size. Press again to put them back."),
-         "windows", {QKeySequence(MetaAlt | Qt::Key_R)}},
+         "windows", {QKeySequence(MetaAlt | Qt::Key_O)}},
         {ShortcutAction::ToggleEnabled, "InfiniteDesktop ToggleEnabled", kli18n("Infinite Desktop: Pause / Resume"),
          kli18n("Temporarily turn off the mouse and touchpad gestures of the canvas, so applications receive them. Shortcuts keep working."), "windows",
          {}},

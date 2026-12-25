@@ -174,7 +174,7 @@ eigenem Fensterwechsel nach Richtung, solange der noch seine Standardbelegung ha
 | Meta + Alt + T | Fenster an den Bildschirm anpinnen / lösen |
 | Meta + Alt + Umschalt + T | Fenster anpinnen **und immer im Vordergrund** (bei einem schon angepinnten Fenster: zusätzlich im Vordergrund) / lösen |
 | Meta + Alt + F | Aktives Fenster bildschirmgroß machen, ohne Maximieren oder Vollbild (nochmal: alte Größe) |
-| Meta + Alt + R | Fenster dieses Bildschirms ordentlich in Reihen anordnen, ohne Überlappung (nochmal: zurück) |
+| Meta + Alt + O | Fenster dieses Bildschirms ordentlich in Reihen anordnen, ohne Überlappung (nochmal: zurück) |
 | *(frei)* | Gesten pausieren / fortsetzen |
 | Meta + Alt + N | Neue Notiz an der Mausposition |
 | Meta + Alt + Umschalt + N | Alle Notizen aus- / einblenden |

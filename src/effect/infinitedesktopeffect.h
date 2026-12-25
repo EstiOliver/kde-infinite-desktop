@@ -144,6 +144,8 @@ struct Canvas
     /// The camera before zooming out, restored by Escape.
     std::optional<Camera> beforeNavigation;
     std::optional<Camera> beforeOverview;
+    /// The camera the overview went to: going back only while it still shows that.
+    Camera overviewCamera;
     std::optional<Camera> beforeHome;
     std::array<std::optional<Camera>, 4> bookmarks;
     /// The last "Arrange Windows": where each window was and where it went (the shortcut toggles).
