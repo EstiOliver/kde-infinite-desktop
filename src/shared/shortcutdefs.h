@@ -42,6 +42,7 @@ enum class ShortcutAction {
     SaveBookmark4,
     TogglePin,
     TogglePinAbove,
+    FillScreen,
     ToggleEnabled,
     // Notes, groups, areas and the map
     NewNote,

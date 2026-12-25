@@ -18,10 +18,12 @@
 #include "wayland/seat.h"
 #include "wayland_server.h"
 #include "window.h"
+#include "workspace.h"
 
 #include <QAction>
 #include <QGuiApplication>
 #include <QLineF>
+#include <QScopeGuard>
 #include <QStyleHints>
 
 #include <cmath>
@@ -113,6 +115,15 @@ bool CanvasInputFilter::pointerMotion(KWin::PointerMotionEvent *event)
     }
     if (m_effect->moveState()) {
         return handleInteractiveMove(event);
+    }
+    if (m_effect->isOperational()) {
+        const Canvas *canvas = m_effect->currentCanvas(m_effect->outputContaining(event->position));
+        if (canvas && m_effect->isRevealing(*canvas)) {
+            // Switching windows: KWin still has the windows at their old places, the ones
+            // passing by neither react to the pointer nor get the focus.
+            KWin::workspace()->cancelDelayFocus();
+            return true;
+        }
     }
     if (m_effect->isOperational() && m_effect->hasForeignOverlap()) {
         if (KWin::LogicalOutput *output = m_effect->outputContaining(event->position)) {
@@ -484,6 +495,13 @@ void CanvasInputFilter::cancelDrag()
 
 bool CanvasInputFilter::pointerButton(KWin::PointerButtonEvent *event)
 {
+    // After handleButton(), which still needs the window used before this press.
+    const auto noteInteraction = qScopeGuard([this, event]() {
+        if (event->state == KWin::PointerButtonState::Pressed) {
+            KWin::Window *top = KWin::input()->findToplevel(event->position);
+            m_lastInteracted = top ? top->effectWindow() : nullptr;
+        }
+    });
     if (!handleButton(event)) {
         return false;
     }
@@ -677,6 +695,27 @@ bool CanvasInputFilter::handleButton(KWin::PointerButtonEvent *event)
     if (gesturesEnabled() && event->button == Qt::LeftButton && settings.panModifiers != Qt::NoModifier && modifiers == settings.panModifiers) {
         startPan(*canvas, pos, event->button, false);
         return true;
+    }
+    if (event->button == Qt::LeftButton && hit.kind == CanvasHit::Kind::Window && hit.window && settings.doubleClickCentersWindow) {
+        KWin::EffectWindow *window = hit.window->effectWindow;
+        const auto interval = std::chrono::milliseconds(QGuiApplication::styleHints()->mouseDoubleClickInterval());
+        if (modifiers == Qt::NoModifier && m_lastWindowPress.window == window && !m_lastWindowPress.wasLastInteraction
+            && event->timestamp - m_lastWindowPress.time <= interval && QLineF(m_lastWindowPress.position, pos).length() <= DragThreshold
+            && !m_effect->isFullyShown(*hit.window)) {
+            // The first click activated it, the second brings it into the middle. The window
+            // only gets the first one: no double click for it (or maximize, on the title bar).
+            m_lastWindowPress = {};
+            m_effect->centerWindow(*hit.window);
+            m_swallowRelease = event->button;
+            return true;
+        }
+        m_lastWindowPress = {};
+        if (modifiers == Qt::NoModifier) {
+            m_lastWindowPress.window = window;
+            m_lastWindowPress.time = event->timestamp;
+            m_lastWindowPress.position = pos;
+            m_lastWindowPress.wasLastInteraction = m_lastInteracted == window;
+        }
     }
     if (hit.kind == CanvasHit::Kind::ParkedWindow && hit.window) {
         // Only a preview at the screen edge: a click brings it in, a drag moves it.
@@ -1001,6 +1040,9 @@ bool CanvasInputFilter::keyboardKey(KWin::KeyboardKeyEvent *event)
 {
     m_shortcutPass = {};
     const bool metaKey = event->key == Qt::Key_Meta || event->key == Qt::Key_Super_L || event->key == Qt::Key_Super_R;
+    if (event->state == KWin::KeyboardKeyState::Pressed) {
+        m_lastInteracted = KWin::effects->activeWindow();
+    }
     if (event->state == KWin::KeyboardKeyState::Released) {
         if (metaKey) {
             if (m_metaAlone && m_effect->launcher()) {
@@ -1151,7 +1193,9 @@ bool CanvasInputFilter::pinchGestureBegin(KWin::PointerPinchGestureBeginEvent *e
     }
     const QPointF cursor = KWin::effects->cursorPos();
     const CanvasHit hit = m_effect->hitTest(cursor, output);
-    const bool ours = canvas->navigation ? hit.kind != CanvasHit::Kind::Foreign : (gesturesEnabled() && hit.kind == CanvasHit::Kind::Nothing);
+    // With the zoom modifier held it zooms anywhere, like the wheel; else windows keep their pinch.
+    const bool modifier = settings.zoomModifiers != Qt::NoModifier && relevantModifiers(KWin::input()->keyboardModifiers()) == settings.zoomModifiers;
+    const bool ours = canvas->navigation ? hit.kind != CanvasHit::Kind::Foreign : (gesturesEnabled() && (modifier || hit.kind == CanvasHit::Kind::Nothing));
     if (!ours) {
         return false;
     }

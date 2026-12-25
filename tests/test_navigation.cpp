@@ -6,6 +6,9 @@
 
 #include <QTest>
 
+#include <cmath>
+#include <numbers>
+
 using namespace InfiniteDesktop;
 
 class TestNavigation : public QObject
@@ -102,6 +105,65 @@ private Q_SLOTS:
         const QPointF spot = findFreeTileSpot(QPointF(0, 0), size, occupied, 20);
         QVERIFY(!QRectF(spot, size).intersects(occupied.first()));
         QCOMPARE(findFreeTileSpot(QPointF(1000, 1000), size, occupied, 20), QPointF(900, 940));
+    }
+
+    void freeWindowSpot()
+    {
+        const QSizeF size(800, 600);
+        // Nothing in the way: stays where it is.
+        QCOMPARE(findFreeWindowSpot(QPointF(100, 100), size, {}, 16), QPointF(100, 100));
+        QCOMPARE(findFreeWindowSpot(QPointF(100, 100), size, {QRectF(1000, 0, 400, 400)}, 16), QPointF(100, 100));
+
+        // On top of another window: right next to it, level with its middle.
+        const QRectF other(100, 100, 800, 600);
+        const QPointF spot = findFreeWindowSpot(QPointF(300, 200), size, {other}, 16);
+        QCOMPARE(spot.x(), 100.0);
+        QCOMPARE(std::abs(spot.y() - 100), 616.0);
+
+        // A group far away does not attract the window.
+        QCOMPARE(findFreeWindowSpot(QPointF(300, 200), size, {other, QRectF(9000, 9000, 800, 600)}, 16), spot);
+    }
+
+    void pushedWindowMovesTheLeast()
+    {
+        const QSizeF size(400, 300);
+        QCOMPARE(findNearestFreeSpot(QPointF(100, 100), size, {QRectF(1000, 0, 400, 400)}, 16), QPointF(100, 100));
+
+        // Mostly to the right of the window dropped onto it: pushed out to the right.
+        const QRectF dropped(0, 0, 500, 500);
+        QCOMPARE(findNearestFreeSpot(QPointF(400, 100), size, {dropped}, 16), QPointF(516, 100));
+        // Sticking out below: pushed down.
+        QCOMPARE(findNearestFreeSpot(QPointF(50, 450), size, {dropped}, 16), QPointF(50, 516));
+
+        // Never onto a third window: past it, or the other way.
+        const QPointF spot = findNearestFreeSpot(QPointF(400, 100), size, {dropped, QRectF(516, 0, 400, 600)}, 16);
+        const QRectF rect(spot, size);
+        QVERIFY(!rect.intersects(dropped.adjusted(-16, -16, 16, 16)));
+        QVERIFY(!rect.intersects(QRectF(500, -16, 432, 632)));
+    }
+
+    void windowsGrowAroundTheMiddle()
+    {
+        // Each window opens on top of the last one, like KWin does when the canvas follows.
+        const QSizeF size(1000, 500);
+        QList<QRectF> windows{QRectF(QPointF(-500, -250), size)};
+        for (int i = 1; i < 25; ++i) {
+            const QRectF rect(findFreeWindowSpot(windows.last().topLeft(), size, windows, 16), size);
+            for (const QRectF &other : std::as_const(windows)) {
+                QVERIFY(!other.intersects(rect));
+            }
+            windows.append(rect);
+        }
+        // All within a radius around the middle, not much larger than a disc of the same area.
+        QPointF middle;
+        for (const QRectF &rect : std::as_const(windows)) {
+            middle += rect.center() / windows.size();
+        }
+        const qreal discRadius = std::sqrt(windows.size() * (size.width() + 16) * (size.height() + 16) / std::numbers::pi);
+        for (const QRectF &rect : std::as_const(windows)) {
+            const qreal distance = std::hypot(rect.center().x() - middle.x(), rect.center().y() - middle.y());
+            QVERIFY2(distance < 1.3 * discRadius, qPrintable(QStringLiteral("%1 > %2").arg(distance).arg(discRadius)));
+        }
     }
 
     void bounding()

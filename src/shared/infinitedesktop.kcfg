@@ -185,6 +185,21 @@
             <whatsthis>When a new window opens while the canvas is zoomed, zoom back to 100 % on the new window so it can be used right away. Windows that are not shown in the task bar, like splash screens of launchers, keep the zoom.</whatsthis>
             <default>true</default>
         </entry>
+        <entry name="AvoidOverlapOnOpen" type="Bool">
+            <label>Open new windows in free space</label>
+            <whatsthis>A new window that would open on top of other windows is moved next to them, as close as possible to the middle of the group, so that windows spread evenly around a central point. The canvas follows it. Dialogs stay with the window they belong to.</whatsthis>
+            <default>true</default>
+        </entry>
+        <entry name="KeepWindowsApart" type="Bool">
+            <label>Keep windows apart</label>
+            <whatsthis>When you move or resize a window onto other windows, they make room: each one is pushed out to the closest free place next to it. The window you moved stays where you put it. Dialogs, maximized, tiled and pinned windows are left alone.</whatsthis>
+            <default>true</default>
+        </entry>
+        <entry name="DoubleClickCentersWindow" type="Bool">
+            <label>Double-click a window to center it</label>
+            <whatsthis>Double-clicking a window that was not the active one and is not completely on the screen moves the canvas so that the window is in the middle of the screen. The double-click is not passed on to the window.</whatsthis>
+            <default>true</default>
+        </entry>
         <entry name="InteractWhileZoomed" type="Bool">
             <label>Use windows while zoomed out</label>
             <whatsthis>While zoomed out, clicks, scrolling and typing go to the window under the pointer, so you can quickly take a note or move a file without returning to 100 %. Drag the title bar, or any part of the window while holding Meta, to move it on the canvas; drag its edges to resize it. Double-click the title bar to return to 100 %.</whatsthis>
@@ -404,9 +419,9 @@
         </entry>
         <entry name="MapSize" type="Int">
             <label>Size of the map</label>
-            <whatsthis>How much of the screen the map (Meta+Alt+M) covers, in percent.</whatsthis>
-            <default>70</default>
-            <min>30</min>
+            <whatsthis>How much of the screen the map (Meta+Alt+M) in the top left corner covers, in percent of its width and height.</whatsthis>
+            <default>30</default>
+            <min>15</min>
             <max>95</max>
         </entry>
 

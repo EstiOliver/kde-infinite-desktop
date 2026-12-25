@@ -199,6 +199,18 @@ private:
         QPointer<KWin::EffectWindow> window;
         std::chrono::microseconds time{0};
     } m_lastTitleClick;
+    /// Last left press on a window at 100 %: a second one right after it on a window that was
+    /// not the last one used and is not completely on the screen centers it (doubleClickCentersWindow).
+    struct
+    {
+        QPointer<KWin::EffectWindow> window;
+        std::chrono::microseconds time{0};
+        QPointF position;
+        bool wasLastInteraction = false;
+    } m_lastWindowPress;
+    /// The window last clicked or typed in. Not simply the active window: with focus follows
+    /// mouse, a window is active as soon as the pointer is on it.
+    QPointer<KWin::EffectWindow> m_lastInteracted;
     /// Shortcuts that do nothing, registered with KWin for events used with a modifier held
     /// (see consumeUsed()). Deleting the action unregisters them.
     struct

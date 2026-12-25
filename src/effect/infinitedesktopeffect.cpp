@@ -42,6 +42,7 @@
 #include <QJsonObject>
 #include <QLineF>
 #include <QScopedValueRollback>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,9 @@ namespace
 constexpr qreal RevealMargin = 24.0;
 constexpr qreal FitMargin = 48.0;
 constexpr auto ZoomStepDuration = 150ms;
+/// Zoom levels this close to 100 % snap onto it, when zooming towards it or when left there.
+constexpr qreal ZoomSnapRange = 0.02;
+constexpr auto ZoomSettleDelay = 400ms;
 constexpr auto ActivityLinger = 700ms;
 constexpr auto MarkerLinger = 2000ms;
 constexpr qreal MarkerSize = OffscreenMarker::Size;
@@ -75,6 +79,16 @@ constexpr auto NewWindowActivation = 2s;
 constexpr qreal X11InputMargin = 24.0;
 /// Offset between windows of one application that would open at the same place.
 constexpr qreal CascadeOffset = 32.0;
+/// Space kept between a new window and the windows around it (avoidOverlapOnOpen).
+constexpr qreal FreeSpaceGap = 16.0;
+/// Geometry changes this soon after opening still belong to opening the window.
+constexpr auto NewWindowSettle = 3s;
+/// KWin moves a window back onto the screen this soon after it got or lost the focus.
+constexpr auto FocusRescueTime = 1s;
+/// Pointer motions longer than this in one step are jumps made by a program.
+constexpr qreal PointerJump = 24.0;
+/// Focus that follows the mouse comes this soon after a pointer motion, plus KWin's focus delay.
+constexpr auto HoverFocusDelay = 150ms;
 /// Width of the resize zone along the edges of a zoomed out window, in screen pixels.
 constexpr qreal ResizeGrab = 8.0;
 /// Smallest size a window gets by resizing it while zoomed out.
@@ -238,6 +252,14 @@ InfiniteDesktopEffect::InfiniteDesktopEffect()
     m_contentScaleTimer.setSingleShot(true);
     m_contentScaleTimer.setInterval(ContentScaleDelay);
     connect(&m_contentScaleTimer, &QTimer::timeout, this, &InfiniteDesktopEffect::applyContentScales);
+    m_zoomSettleTimer.setSingleShot(true);
+    m_zoomSettleTimer.setInterval(ZoomSettleDelay);
+    connect(&m_zoomSettleTimer, &QTimer::timeout, this, &InfiniteDesktopEffect::settleZoom);
+    m_revealTimer.setSingleShot(true);
+    connect(&m_revealTimer, &QTimer::timeout, this, [this]() {
+        m_revealed.clear();
+        updateRevealInterception();
+    });
     m_indicatorTimer.setSingleShot(true);
     m_indicatorTimer.setInterval(900ms);
     connect(&m_indicatorTimer, &QTimer::timeout, this, []() {
@@ -249,6 +271,7 @@ InfiniteDesktopEffect::InfiniteDesktopEffect()
     connect(KWin::effects, &EffectsHandler::windowClosed, this, &InfiniteDesktopEffect::slotWindowClosed);
     connect(KWin::effects, &EffectsHandler::windowDeleted, this, &InfiniteDesktopEffect::slotWindowDeleted);
     connect(KWin::effects, &EffectsHandler::windowActivated, this, &InfiniteDesktopEffect::slotWindowActivated);
+    connect(KWin::effects, &EffectsHandler::mouseChanged, this, &InfiniteDesktopEffect::slotMouseChanged);
     connect(KWin::effects, &EffectsHandler::desktopChanged, this, &InfiniteDesktopEffect::slotCurrentDesktopChanged);
     connect(KWin::effects, &EffectsHandler::screenAdded, this, &InfiniteDesktopEffect::slotOutputsChanged);
     connect(KWin::effects, &EffectsHandler::screenRemoved, this, &InfiniteDesktopEffect::slotOutputsChanged);
@@ -296,6 +319,8 @@ InfiniteDesktopEffect::InfiniteDesktopEffect()
 
 InfiniteDesktopEffect::~InfiniteDesktopEffect()
 {
+    m_revealed.clear();
+    updateRevealInterception();
     // Order matters: no more input while windows are being restored.
     if (m_inputFilter) {
         m_inputFilter->endZoomedInput();
@@ -364,6 +389,9 @@ void InfiniteDesktopEffect::loadSettings()
     s.revealOnActivate = config->revealOnActivate();
     s.revealMode = config->revealMode() == InfiniteDesktopConfig::EnumRevealMode::Center ? RevealMode::Center : RevealMode::Minimal;
     s.newWindowsExitZoom = config->newWindowsExitZoom();
+    s.avoidOverlapOnOpen = config->avoidOverlapOnOpen();
+    s.keepWindowsApart = config->keepWindowsApart();
+    s.doubleClickCentersWindow = config->doubleClickCentersWindow();
     s.interactWhileZoomed = config->interactWhileZoomed();
     s.clickZoomedWindowFocuses = config->clickZoomedWindowFocuses();
     s.pinOnAllDesktops = config->pinOnAllDesktops();
@@ -473,6 +501,53 @@ void InfiniteDesktopEffect::setupShortcuts()
         group.writeEntry(Legacy::ShortcutsMigratedKey, true);
         group.sync();
     }
+    moveFocusShortcuts();
+}
+
+void InfiniteDesktopEffect::moveFocusShortcuts()
+{
+    KConfigGroup group = KWin::effects->config()->group(QString::fromLatin1(Legacy::NewEffectGroup));
+    const char *movedKey = "FocusShortcutsOnMetaAlt";
+    if (group.readEntry(movedKey, false)) {
+        return;
+    }
+    struct Move
+    {
+        ShortcutAction action;
+        Qt::Key key;
+        const char *kwinAction;
+    };
+    const Move moves[] = {
+        {ShortcutAction::FocusLeft, Qt::Key_Left, "Switch Window Left"},
+        {ShortcutAction::FocusRight, Qt::Key_Right, "Switch Window Right"},
+        {ShortcutAction::FocusUp, Qt::Key_Up, "Switch Window Up"},
+        {ShortcutAction::FocusDown, Qt::Key_Down, "Switch Window Down"},
+    };
+    const QString component = QString::fromLatin1(ShortcutComponent);
+    for (const Move &move : moves) {
+        const ShortcutDefinition *definition = findShortcut(move.action);
+        const auto it = std::find_if(m_actions.cbegin(), m_actions.cend(), [&](const QAction *action) {
+            return definition && action->objectName() == QLatin1String(definition->id);
+        });
+        if (it == m_actions.cend()) {
+            continue;
+        }
+        QAction *action = *it;
+        const QKeySequence wanted(Qt::META | Qt::ALT | move.key);
+        const QList<QKeySequence> current = KGlobalAccel::self()->shortcut(action);
+        // Changed by the user: theirs stays.
+        if (!current.isEmpty() && current != QList<QKeySequence>{QKeySequence(Qt::META | Qt::CTRL | Qt::ALT | move.key)} && current != QList<QKeySequence>{wanted}) {
+            continue;
+        }
+        // Only from KWin's directional switching, and only while it has its default keys.
+        if (KGlobalAccel::self()->globalShortcut(component, QString::fromLatin1(move.kwinAction)) == QList<QKeySequence>{wanted}) {
+            KGlobalAccel::stealShortcutSystemwide(wanted);
+        }
+        KGlobalAccel::self()->setShortcut(action, {wanted}, KGlobalAccel::NoAutoloading);
+        qCDebug(KWIN_INFINITEDESKTOP) << action->objectName() << "is now on" << KGlobalAccel::self()->shortcut(action);
+    }
+    group.writeEntry(movedKey, true);
+    group.sync();
 }
 
 // ============================================================================
@@ -691,6 +766,18 @@ QRectF InfiniteDesktopEffect::canvasRect(const ManagedWindow &window) const
     return QRectF(window.canvasPos, window.effectWindow->frameGeometry().size());
 }
 
+QPointF InfiniteDesktopEffect::drawnCanvasPos(const ManagedWindow &window) const
+{
+    if (!window.slide || m_settings.animationDuration.count() <= 0) {
+        return window.canvasPos;
+    }
+    const qreal t = std::chrono::duration<qreal>(Clock::now() - window.slide->start) / std::chrono::duration<qreal>(m_settings.animationDuration);
+    if (t >= 1.0) {
+        return window.canvasPos;
+    }
+    return window.slide->from + (window.canvasPos - window.slide->from) * easeOutCubic(std::max(t, 0.0));
+}
+
 QRectF InfiniteDesktopEffect::tileCanvasRect(const ManagedWindow &window, const Canvas &canvas) const
 {
     KWin::LogicalOutput *output = outputOf(canvas);
@@ -736,7 +823,7 @@ bool InfiniteDesktopEffect::isFullScreen(const ManagedWindow &window) const
 bool InfiniteDesktopEffect::coversScreenBorderless(const ManagedWindow &window) const
 {
     const KWin::EffectWindow *w = window.effectWindow;
-    if (!window.window || !w->isNormalWindow() || w->hasDecoration() || window.window->maximizeMode() != KWin::MaximizeRestore) {
+    if (!window.window || window.filledToScreen || !w->isNormalWindow() || w->hasDecoration() || window.window->maximizeMode() != KWin::MaximizeRestore) {
         return false;
     }
     const QRectF frame = toQRectF(w->frameGeometry());
@@ -782,9 +869,16 @@ bool InfiniteDesktopEffect::isWallpaperWindow(KWin::EffectWindow *w)
     return window && window->inherits("KWin::LayerShellV1Window") && window->layer() == KWin::DesktopLayer;
 }
 
+bool InfiniteDesktopEffect::isMessageWindow(KWin::EffectWindow *w)
+{
+    // KWin's own messages come as normal windows, but let all input through.
+    const QWindow *internal = w->internalWindow();
+    return w->isOnScreenDisplay() || (internal && internal->flags().testFlag(Qt::WindowTransparentForInput));
+}
+
 bool InfiniteDesktopEffect::isCanvasCandidate(KWin::EffectWindow *w) const
 {
-    if (!w || w->isDeleted() || !w->window()) {
+    if (!w || w->isDeleted() || !w->window() || isMessageWindow(w)) {
         return false;
     }
     if (!w->isManaged() || w->isDesktop() || w->isDock() || w->isSplash() || w->isToolbar() || w->isNotification()
@@ -958,13 +1052,37 @@ void InfiniteDesktopEffect::adoptWindow(KWin::EffectWindow *w, bool newlyMapped)
         }
     }
 
+    bool movedToFreeSpace = false;
+    if (newlyMapped && opensInFreeSpace(window)) {
+        const QPointF spot = freeSpotFor(window, window.canvasPos, w->frameGeometry().size(), reference, output);
+        if (spot != window.canvasPos) {
+            qCDebug(KWIN_INFINITEDESKTOP) << "new window" << w->caption() << "would cover others, moved from" << window.canvasPos << "to" << spot;
+            window.canvasPos = spot;
+            movedToFreeSpace = true;
+        }
+    }
+    // The camera that shows the new window: the free spot can be next to the screen.
+    const QRectF viewport = outputRect(output);
+    const auto showing = [&](const Camera &base) {
+        const QRectF rect = canvasRect(window);
+        return isFullyVisible(base, rect, viewport, workArea(output)) ? base
+                                                                       : revealCamera(base, rect, viewport, workArea(output), m_settings.revealMode, RevealMargin, 1.0);
+    };
+
     if (newlyMapped && canvas.navigation && isCurrentCanvas(canvas) && modeOf(window) == WindowMode::Canvas) {
         if (newWindowEndsZoom(window)) {
             qCDebug(KWIN_INFINITEDESKTOP) << "new window" << w->caption() << "ends the zoom";
-            animateTo(canvas, reference);
+            animateTo(canvas, movedToFreeSpace ? showing(reference) : reference);
         } else {
             parkWindow(window, output);
         }
+    } else if (movedToFreeSpace && isCurrentCanvas(canvas)) {
+        const Camera base = targetCamera(canvas);
+        const Camera target = showing(base);
+        if (!(target == base)) {
+            animateTo(canvas, target);
+        }
+        placeWindow(window, canvas, output);
     }
     updateActivity();
 }
@@ -1033,6 +1151,13 @@ void InfiniteDesktopEffect::slotWindowDeleted(KWin::EffectWindow *w)
 
 void InfiniteDesktopEffect::slotWindowActivated(KWin::EffectWindow *w)
 {
+    for (KWin::EffectWindow *changed : {m_lastActive.data(), w}) {
+        if (ManagedWindow *managed = record(changed)) {
+            managed->focusChangedAt = Clock::now();
+        }
+    }
+    m_lastActive = w;
+    updateRevealInterception();
     if (!w || !isOperational() || !m_settings.revealOnActivate) {
         return;
     }
@@ -1044,6 +1169,12 @@ void InfiniteDesktopEffect::slotWindowActivated(KWin::EffectWindow *w)
     // move the canvas under the user's fingers. Task bar and Alt+Tab activation
     // happen without a held button.
     if (KWin::input()->qtButtonStates() != Qt::NoButton) {
+        return;
+    }
+    // Focus follows mouse: the pointer is on the window already. Moving the canvas would put
+    // the next window under the pointer, which gets the focus and moves the canvas again.
+    if (KWin::options->focusPolicy() != KWin::Options::ClickToFocus && !managed->parked && toQRectF(w->frameGeometry()).contains(KWin::effects->cursorPos())
+        && Clock::now() - m_lastPointerMotion < HoverFocusDelay + std::chrono::milliseconds(KWin::options->delayFocusInterval())) {
         return;
     }
     QPointer<KWin::EffectWindow> guard(w);
@@ -1072,8 +1203,129 @@ void InfiniteDesktopEffect::slotWindowActivated(KWin::EffectWindow *w)
         if (!canvas->navigation && !managed->parked && isFullyVisible(base, rect, outputRect(output), workArea(output))) {
             return;
         }
+        m_revealed = guard;
         animateTo(*canvas, revealCamera(base, rect, outputRect(output), workArea(output), m_settings.revealMode, RevealMargin, 1.0));
+        updateRevealInterception();
     });
+}
+
+void InfiniteDesktopEffect::updateRevealInterception()
+{
+    const ManagedWindow *managed = m_revealed ? record(m_revealed.data()) : nullptr;
+    const Canvas *canvas = managed ? canvasByKey(managed->canvasKey) : nullptr;
+    const bool intercept = isOperational() && canvas && isRevealing(*canvas);
+    if (intercept == m_revealIntercepts) {
+        return;
+    }
+    m_revealIntercepts = intercept;
+    // No window has the pointer meanwhile. The input filter still sees every event first.
+    if (intercept) {
+        setResizeCursor({});
+        KWin::effects->startMouseInterception(this, Qt::ArrowCursor);
+        // Never keep the mouse longer than the animation, whatever ended it.
+        m_revealTimer.start(m_settings.animationDuration + 250ms);
+    } else {
+        m_revealTimer.stop();
+        KWin::effects->stopMouseInterception(this);
+    }
+}
+
+bool InfiniteDesktopEffect::isRevealing(const Canvas &canvas) const
+{
+    const ManagedWindow *managed = m_revealed ? record(m_revealed.data()) : nullptr;
+    return managed && managed->canvasKey == canvas.key && canvas.motion.isActive() && KWin::effects->activeWindow() == m_revealed.data();
+}
+
+void InfiniteDesktopEffect::finishReveal(const Canvas &canvas)
+{
+    ManagedWindow *managed = m_revealed && m_revealed == KWin::effects->activeWindow() ? record(m_revealed.data()) : nullptr;
+    const bool pointerFollows = std::exchange(m_pointerFollowsReveal, false) || KWin::options->focusPolicy() != KWin::Options::ClickToFocus;
+    m_revealed.clear();
+    KWin::LogicalOutput *output = outputOf(canvas);
+    if (!managed || managed->canvasKey != canvas.key || !output) {
+        updateRevealInterception();
+        return;
+    }
+    // Focus follows mouse: a pointer that stays put would be on some other window now.
+    const QPointF pointer = KWin::effects->cursorPos();
+    const QRectF shown = canvas.camera.canvasToScreen(canvasRect(*managed), outputRect(output));
+    const bool moves = pointerFollows && !shown.contains(pointer) && outputRect(output).contains(pointer) && workArea(output).contains(shown.center())
+        && KWin::input()->qtButtonStates() == Qt::NoButton;
+    warpPointerTo(moves ? shown.center() : pointer);
+    // After the warp, so that no other window sees the pointer.
+    updateRevealInterception();
+}
+
+void InfiniteDesktopEffect::warpPointerTo(const QPointF &pos)
+{
+    // The window switched to keeps the focus, whatever came under the pointer on the way
+    // (focus follows mouse).
+    KWin::workspace()->cancelDelayFocus();
+    KWin::workspace()->updateFocusMousePosition(pos);
+    if (pos != KWin::effects->cursorPos()) {
+        KWin::input()->pointer()->warp(pos);
+    }
+}
+
+void InfiniteDesktopEffect::slotMouseChanged(const QPointF &pos, const QPointF &oldPos)
+{
+    if (pos == oldPos) {
+        return;
+    }
+    m_lastPointerMotion = Clock::now();
+    if (!isOperational() || KWin::input()->qtButtonStates() != Qt::NoButton) {
+        return;
+    }
+    // "Move Mouse to Focus" (also used by scripts that make the mouse follow the focus) aims at
+    // the real position of the active window, at that moment often still outside of the screen,
+    // so the pointer gets stuck at the edge: put it where the window will be shown instead.
+    ManagedWindow *managed = record(KWin::effects->activeWindow());
+    if (!managed || managed->effectWindow == m_x11Input || modeOf(*managed) != WindowMode::Canvas) {
+        return;
+    }
+    const Canvas *canvas = canvasByKey(managed->canvasKey);
+    KWin::LogicalOutput *output = canvas && isCurrentCanvas(*canvas) ? outputOf(*canvas) : nullptr;
+    if (!output) {
+        return;
+    }
+    const QRectF viewport = outputRect(output);
+    const QPointF aim = toQRectF(managed->effectWindow->frameGeometry()).center();
+    const QPointF stuck(std::clamp(aim.x(), viewport.left(), viewport.right() - 1), std::clamp(aim.y(), viewport.top(), viewport.bottom() - 1));
+    // A hand moves the pointer to the edge in small steps, not in one jump to this very spot.
+    if ((pos - stuck).manhattanLength() > 2.0 || (pos - oldPos).manhattanLength() < PointerJump) {
+        return;
+    }
+    QPointF shown = targetCamera(*canvas).canvasToScreen(canvasRect(*managed).center(), viewport);
+    if (!workArea(output).contains(shown) || (pos - shown).manhattanLength() <= 2.0) {
+        return;
+    }
+    if (isRevealing(*canvas)) {
+        // The windows are not there yet: back for now, finishReveal() puts it on the window.
+        m_pointerFollowsReveal = true;
+        shown = oldPos;
+    }
+    QTimer::singleShot(0, this, [this, shown]() {
+        warpPointerTo(shown);
+    });
+}
+
+bool InfiniteDesktopEffect::isFocusRescue(const ManagedWindow &window, const QRectF &from, const QRectF &to)
+{
+    if (!window.focusChangedAt || Clock::now() - *window.focusChangedAt > FocusRescueTime || from.size() != to.size()) {
+        return false;
+    }
+    const Canvas *canvas = canvasByKey(window.canvasKey);
+    KWin::LogicalOutput *output = canvas ? outputOf(*canvas) : nullptr;
+    if (!output) {
+        return false;
+    }
+    // Only ever from beyond an edge towards the screen.
+    const QRectF area = workArea(output);
+    const qreal dx = to.x() - from.x();
+    const qreal dy = to.y() - from.y();
+    const bool inwardX = dx == 0 || (dx > 0 ? from.left() < area.left() : from.right() > area.right());
+    const bool inwardY = dy == 0 || (dy > 0 ? from.top() < area.top() : from.bottom() > area.bottom());
+    return inwardX && inwardY;
 }
 
 void InfiniteDesktopEffect::slotFrameGeometryChanged(KWin::EffectWindow *w, const KWin::RectF &oldGeometry)
@@ -1149,7 +1401,40 @@ void InfiniteDesktopEffect::slotFrameGeometryChanged(KWin::EffectWindow *w, cons
         if (m_organizer) {
             m_organizer->windowResized(*managed);
         }
+        scheduleFreeSpaceCheck(*managed);
         updateActivity();
+        return;
+    }
+
+    if (isFocusRescue(*managed, toQRectF(oldGeometry), geometry)) {
+        // It stays where it is on the canvas; the camera brings it into view if needed.
+        qCDebug(KWIN_INFINITEDESKTOP) << "KWin moved" << w->caption() << "onto the screen after a focus change, moving it back";
+        QPointer<KWin::EffectWindow> guard(w);
+        QTimer::singleShot(0, this, [this, guard]() {
+            ManagedWindow *managed = guard ? record(guard.data()) : nullptr;
+            const Canvas *canvas = managed ? canvasByKey(managed->canvasKey) : nullptr;
+            KWin::LogicalOutput *output = canvas ? outputOf(*canvas) : nullptr;
+            if (output && managed->window && !managed->closed && !managed->parked && !canvas->navigation && modeOf(*managed) == WindowMode::Canvas) {
+                moveWindowPhysically(managed->window, canvas->committed.canvasToScreen(managed->canvasPos, outputRect(output)));
+            }
+        });
+        return;
+    }
+
+    if (!intersectsAnyOutput(geometry)) {
+        // Moved outside of every screen, but not by the user: a late answer to a configure
+        // sent while it was parked (Wayland applies the position with the client's ack), or
+        // KWin. Adopting that would put the window, like every other one, at the parking
+        // spot below the screen. It keeps its place on the canvas instead.
+        qCDebug(KWIN_INFINITEDESKTOP) << w->caption() << "was moved outside of all screens to" << geometry.topLeft() << "- keeping its canvas place";
+        QPointer<KWin::EffectWindow> guard(w);
+        QTimer::singleShot(0, this, [this, guard]() {
+            ManagedWindow *managed = guard ? record(guard.data()) : nullptr;
+            Canvas *canvas = managed ? canvasByKey(managed->canvasKey) : nullptr;
+            if (canvas && isCurrentCanvas(*canvas) && !canvas->motion.isActive() && modeOf(*managed) == WindowMode::Canvas) {
+                placeWindow(*managed, *canvas, outputOf(*canvas));
+            }
+        });
         return;
     }
 
@@ -1167,8 +1452,49 @@ void InfiniteDesktopEffect::slotFrameGeometryChanged(KWin::EffectWindow *w, cons
     if (canvas.navigation) {
         parkWindow(*managed, output);
     }
+    scheduleFreeSpaceCheck(*managed);
     updateActivity();
     requestRepaint(canvas);
+}
+
+void InfiniteDesktopEffect::scheduleFreeSpaceCheck(ManagedWindow &window)
+{
+    if (!window.mappedAt || Clock::now() - *window.mappedAt > NewWindowSettle || window.resizeAnchor || !opensInFreeSpace(window)) {
+        return;
+    }
+    // Not from inside KWin's geometry update; several changes in a row are checked once.
+    QPointer<KWin::EffectWindow> guard(window.effectWindow);
+    QTimer::singleShot(0, this, [this, guard]() {
+        ManagedWindow *managed = guard ? record(guard.data()) : nullptr;
+        Canvas *canvas = managed ? canvasByKey(managed->canvasKey) : nullptr;
+        KWin::LogicalOutput *output = canvas && isCurrentCanvas(*canvas) ? outputOf(*canvas) : nullptr;
+        if (!output || !isOperational() || managed->closed || !opensInFreeSpace(*managed) || canvas->interactions > 0) {
+            return;
+        }
+        const Camera base = targetCamera(*canvas);
+        const Camera reference{base.center, 1.0};
+        const QRectF rect = canvasRect(*managed);
+        const QPointF spot = freeSpotFor(*managed, managed->canvasPos, rect.size(), reference, output);
+        if (spot == managed->canvasPos) {
+            return;
+        }
+        qCDebug(KWIN_INFINITEDESKTOP) << "new window" << managed->effectWindow->caption() << "changed its geometry to" << rect << "and covers others, moved to" << spot;
+        const QPointF from = drawnCanvasPos(*managed);
+        managed->canvasPos = spot;
+        if (m_settings.animationDuration.count() > 0) {
+            managed->slide = ManagedWindow::Slide{from, Clock::now()};
+        }
+        const QRectF viewport = outputRect(output);
+        const QRectF moved = canvasRect(*managed);
+        if (!canvas->navigation && !isFullyVisible(base, moved, viewport, workArea(output))) {
+            animateTo(*canvas, revealCamera(base, moved, viewport, workArea(output), m_settings.revealMode, RevealMargin, 1.0));
+        }
+        if (!canvas->motion.isActive()) {
+            placeWindow(*managed, *canvas, output);
+        }
+        updateActivity();
+        requestRepaint(*canvas);
+    });
 }
 
 void InfiniteDesktopEffect::slotStartUserMovedResized(KWin::EffectWindow *w)
@@ -1178,6 +1504,8 @@ void InfiniteDesktopEffect::slotStartUserMovedResized(KWin::EffectWindow *w)
         return;
     }
     managed->moveTakenOver = false;
+    managed->slide.reset();
+    managed->beforeFill.reset();
     qCDebug(KWIN_INFINITEDESKTOP) << "KWin starts to" << (w->isUserMove() ? "move" : "resize") << w->caption();
     if (w->isUserMove() && m_inputFilter && (m_inputFilter->takeOverClientMove(*managed) || m_inputFilter->isMovingWindow(w))) {
         // A window used while zoomed out moves itself (client side title bar). KWin would drag
@@ -1282,9 +1610,202 @@ void InfiniteDesktopEffect::slotFinishUserMovedResized(KWin::EffectWindow *w)
 
 void InfiniteDesktopEffect::windowArranged(ManagedWindow &window)
 {
+    pushCoveredWindows(window);
     if (m_organizer && isOperational()) {
         m_organizer->windowArranged(window);
     }
+}
+
+bool InfiniteDesktopEffect::keepsApart(const ManagedWindow &window) const
+{
+    // Dialogs belong on top of their parent, maximized and tiled windows where KWin put them.
+    const KWin::Window *client = window.window;
+    return client && !window.closed && window.noteId.isEmpty() && window.effectWindow->isNormalWindow() && !client->isTransient() && !client->skipTaskbar()
+        && client->maximizeMode() == KWin::MaximizeRestore && !isTiled(window) && modeOf(window) == WindowMode::Canvas;
+}
+
+bool InfiniteDesktopEffect::isTiled(const ManagedWindow &window) const
+{
+    const KWin::Window *client = window.window;
+    if (!client || client->quickTileMode() == KWin::QuickTileMode(KWin::QuickTileFlag::None) || window.parked) {
+        return false;
+    }
+    // KWin keeps a tiled window inside its tile, which is always on the screen.
+    KWin::LogicalOutput *output = client->output();
+    return output && workArea(output).adjusted(-1, -1, 1, 1).contains(toQRectF(client->frameGeometry()));
+}
+
+void InfiniteDesktopEffect::pushCoveredWindows(ManagedWindow &window)
+{
+    if (!m_settings.keepWindowsApart || !isOperational()) {
+        return;
+    }
+    if (!keepsApart(window)) {
+        qCDebug(KWIN_INFINITEDESKTOP) << "keep apart:" << window.effectWindow->caption() << "takes no part" << window.effectWindow->windowClass()
+                                      << "normal" << window.effectWindow->isNormalWindow() << "transient" << (window.window && window.window->isTransient())
+                                      << "skipTaskbar" << (window.window && window.window->skipTaskbar()) << "mode" << int(modeOf(window));
+        return;
+    }
+    Canvas *canvas = canvasByKey(window.canvasKey);
+    KWin::LogicalOutput *output = canvas && isCurrentCanvas(*canvas) ? outputOf(*canvas) : nullptr;
+    if (!output) {
+        return;
+    }
+    // Big windows too (Fill Screen): they are ordinary windows on the canvas.
+    const QRectF moved = canvasRect(window);
+    QList<QRectF> occupied{moved};
+    QList<ManagedWindow *> covered;
+    for (const auto &[w, other] : m_windows) {
+        if (other.get() == &window || other->closed || other->canvasKey != window.canvasKey) {
+            continue;
+        }
+        if (modeOf(*other) == WindowMode::Tile && other->tilePos) {
+            occupied.append(tileCanvasRect(*other, *canvas));
+            continue;
+        }
+        const QRectF rect = canvasRect(*other);
+        if (!keepsApart(*other)) {
+            if (rect.intersects(moved) && modeOf(*other) == WindowMode::Canvas) {
+                qCDebug(KWIN_INFINITEDESKTOP) << "keep apart:" << other->effectWindow->caption() << "is covered but takes no part"
+                                              << other->effectWindow->windowClass() << "normal" << other->effectWindow->isNormalWindow() << "transient"
+                                              << (other->window && other->window->isTransient()) << "skipTaskbar" << (other->window && other->window->skipTaskbar());
+            }
+            continue;
+        }
+        if (rect.intersects(moved)) {
+            covered.append(other.get());
+        } else {
+            occupied.append(rect);
+        }
+    }
+    if (covered.isEmpty()) {
+        return;
+    }
+    // The ones covered the most go first and keep the closest spots.
+    const auto coveredArea = [&](const ManagedWindow *other) {
+        const QRectF overlap = canvasRect(*other).intersected(moved);
+        return overlap.width() * overlap.height();
+    };
+    std::sort(covered.begin(), covered.end(), [&](const ManagedWindow *a, const ManagedWindow *b) {
+        return coveredArea(a) > coveredArea(b);
+    });
+    // While the canvas moves, the commit at its end puts them in place.
+    const bool settled = !canvas->motion.isActive() && canvas->interactions == 0;
+    const TimePoint now = Clock::now();
+    for (ManagedWindow *other : std::as_const(covered)) {
+        const QSizeF size = canvasRect(*other).size();
+        // From where it is drawn right now, also when it was still gliding from a push before.
+        const QPointF from = drawnCanvasPos(*other);
+        other->canvasPos = findNearestFreeSpot(other->canvasPos, size, occupied, FreeSpaceGap);
+        if (m_settings.animationDuration.count() > 0 && from != other->canvasPos) {
+            other->slide = ManagedWindow::Slide{from, now};
+        }
+        occupied.append(QRectF(other->canvasPos, size));
+        qCDebug(KWIN_INFINITEDESKTOP) << window.effectWindow->caption() << "pushes" << other->effectWindow->caption() << "to" << other->canvasPos;
+        if (settled) {
+            placeWindow(*other, *canvas, output);
+        }
+        if (m_organizer) {
+            m_organizer->windowArranged(*other);
+        }
+    }
+    persistSoon();
+    updateActivity();
+    requestRepaint(*canvas);
+}
+
+bool InfiniteDesktopEffect::isFullyShown(const ManagedWindow &window) const
+{
+    const Canvas *canvas = m_canvases.find(window.canvasKey);
+    KWin::LogicalOutput *output = canvas ? outputOf(*canvas) : nullptr;
+    return output && !window.parked && isFullyVisible(targetCamera(*canvas), canvasRect(window), outputRect(output), workArea(output));
+}
+
+void InfiniteDesktopEffect::centerWindow(ManagedWindow &window, bool returnToUnitZoom)
+{
+    Canvas *canvas = canvasByKey(window.canvasKey);
+    KWin::LogicalOutput *output = canvas ? outputOf(*canvas) : nullptr;
+    if (!output) {
+        return;
+    }
+    const Camera base = targetCamera(*canvas);
+    KWin::effects->activateWindow(window.effectWindow);
+    const qreal zoom = returnToUnitZoom ? 1.0 : base.zoom;
+    animateTo(*canvas, revealCamera(base, canvasRect(window), outputRect(output), workArea(output), RevealMode::Center, 0, zoom));
+    // Like switching to it: windows passing under the pointer do not take the focus.
+    m_revealed = window.effectWindow;
+    updateRevealInterception();
+}
+
+void InfiniteDesktopEffect::setCanvasGeometry(ManagedWindow &window, Canvas &canvas, KWin::LogicalOutput *output, const QRectF &rect)
+{
+    window.resizeAnchor = ManagedWindow::ResizeAnchor{Qt::Edges(), rect.topLeft()};
+    window.canvasPos = rect.topLeft();
+    if (!canvas.motion.isActive() && canvas.interactions == 0) {
+        placeWindow(window, canvas, output);
+    }
+    // Wayland clients answer asynchronously; slotFrameGeometryChanged keeps the corner then.
+    window.window->resize(rect.size());
+    noteActivity(canvas);
+    requestRepaint(canvas);
+    releaseResizeAnchorSoon(window);
+}
+
+void InfiniteDesktopEffect::releaseResizeAnchorSoon(ManagedWindow &window)
+{
+    // The client may still answer the last request: keep the anchor a little longer.
+    QPointer<KWin::EffectWindow> guard(window.effectWindow);
+    QTimer::singleShot(1500ms, this, [this, guard]() {
+        if (ManagedWindow *managed = guard ? record(guard.data()) : nullptr) {
+            managed->resizeAnchor.reset();
+        }
+    });
+}
+
+void InfiniteDesktopEffect::toggleFillScreen(ManagedWindow &window)
+{
+    KWin::Window *client = window.window;
+    Canvas *canvas = canvasByKey(window.canvasKey);
+    KWin::LogicalOutput *output = canvas && isCurrentCanvas(*canvas) ? outputOf(*canvas) : nullptr;
+    if (!client || !output || modeOf(window) != WindowMode::Canvas) {
+        qCDebug(KWIN_INFINITEDESKTOP) << "fill screen: not a canvas window on the current canvas:" << window.effectWindow->caption() << "mode" << int(modeOf(window));
+        return;
+    }
+    if (!client->isResizable()) {
+        flashMessage(i18n("This window cannot be resized"), QStringLiteral("dialog-information"));
+        return;
+    }
+    if (client->maximizeMode() != KWin::MaximizeRestore) {
+        client->maximize(KWin::MaximizeRestore);
+    }
+    if (client->quickTileMode() != KWin::QuickTileMode(KWin::QuickTileFlag::None)) {
+        client->setQuickTileModeAtCurrentPosition(KWin::QuickTileFlag::None);
+    }
+    if (window.beforeFill) {
+        // Pressed again, not moved or resized since: back to its old size and place.
+        const QRectF before = *std::exchange(window.beforeFill, std::nullopt);
+        qCDebug(KWIN_INFINITEDESKTOP) << "fill screen: back to" << before << "for" << window.effectWindow->caption();
+        setCanvasGeometry(window, *canvas, output, before);
+        window.filledToScreen = false;
+        return;
+    }
+    const QRectF viewport = outputRect(output);
+    const QRectF current = canvasRect(window);
+    Camera camera = targetCamera(*canvas);
+    if (!camera.isUnitZoom() || !camera.visibleCanvasRect(viewport).intersects(current)) {
+        // Zoomed out, or the window is somewhere else: fill the screen around it, at 100 %.
+        camera = revealCamera(camera, current, viewport, workArea(output), RevealMode::Center, 0, 1.0);
+        animateTo(*canvas, camera);
+    }
+    QRectF target = camera.screenToCanvas(workArea(output), viewport);
+    target.moveTopLeft(QPointF(std::round(target.left()), std::round(target.top())));
+    qCDebug(KWIN_INFINITEDESKTOP) << "fill screen:" << current << "->" << target << "for" << window.effectWindow->caption();
+    // Before the resize: a window without frame that covers the screen exactly would
+    // otherwise count as borderless fullscreen.
+    window.filledToScreen = true;
+    setCanvasGeometry(window, *canvas, output, target);
+    // After the resize: KWin may report geometry changes on the way.
+    window.beforeFill = current;
 }
 
 void InfiniteDesktopEffect::slotMinimizedChanged(KWin::EffectWindow *w)
@@ -1581,6 +2102,7 @@ void InfiniteDesktopEffect::commit(Canvas &canvas)
         }
     }
     canvas.committed = canvas.camera;
+    finishReveal(canvas);
     // Pointer focus follows the moved windows immediately.
     KWin::input()->pointer()->update();
     persistSoon();
@@ -1779,6 +2301,7 @@ void InfiniteDesktopEffect::stopMotion(Canvas &canvas)
     }
     canvas.camera = canvas.motion.sample(Clock::now());
     canvas.motion.stop();
+    updateRevealInterception();
     requestRepaint(canvas);
 }
 
@@ -1789,7 +2312,11 @@ void InfiniteDesktopEffect::setZoom(Canvas &canvas, const QPointF &screenAnchor,
         return;
     }
     const Camera base = animate ? targetCamera(canvas) : canvas.camera;
-    const qreal newZoom = clampZoom(zoom, m_settings.minZoom, m_settings.maxZoom, m_settings.snapZoomToOne ? 0.02 : 0.0);
+    // Snaps on the way to 100 % only: the small steps of touchpads and high resolution wheels
+    // could not leave it otherwise.
+    const bool towardsOne = std::abs(zoom - 1.0) < std::abs(base.zoom - 1.0);
+    const qreal newZoom = clampZoom(zoom, m_settings.minZoom, m_settings.maxZoom, m_settings.snapZoomToOne && towardsOne ? ZoomSnapRange : 0.0);
+    m_zoomSettleTimer.start();
     if (std::abs(newZoom - base.zoom) < 1e-6) {
         return;
     }
@@ -1801,6 +2328,20 @@ void InfiniteDesktopEffect::setZoom(Canvas &canvas, const QPointF &screenAnchor,
         setCamera(canvas, next);
     }
     showZoomIndicator(canvas);
+}
+
+void InfiniteDesktopEffect::settleZoom()
+{
+    if (!m_settings.snapZoomToOne || !isOperational()) {
+        return;
+    }
+    for (Canvas &canvas : m_canvases) {
+        const Camera target = targetCamera(canvas);
+        KWin::LogicalOutput *output = outputOf(canvas);
+        if (output && isCurrentCanvas(canvas) && canvas.interactions == 0 && !target.isUnitZoom() && std::abs(target.zoom - 1.0) <= ZoomSnapRange) {
+            animateTo(canvas, target.zoomedAt(KWin::effects->cursorPos(), 1.0, outputRect(output)), ZoomStepDuration);
+        }
+    }
 }
 
 void InfiniteDesktopEffect::zoomBy(Canvas &canvas, const QPointF &screenAnchor, qreal factor, bool animate)
@@ -1918,6 +2459,17 @@ void InfiniteDesktopEffect::advanceAnimations(KWin::LogicalOutput *output, TimeP
                 QTimer::singleShot(0, this, &InfiniteDesktopEffect::updateActivity);
             }
         };
+        bool slideEnded = false;
+        for (auto &[w, managed] : m_windows) {
+            if (managed->slide && managed->canvasKey == canvas.key && now - managed->slide->start >= m_settings.animationDuration) {
+                managed->slide.reset();
+                slideEnded = true;
+            }
+        }
+        if (slideEnded) {
+            // Drawn where it is now: the effect may leave the paint chain again.
+            QTimer::singleShot(0, this, &InfiniteDesktopEffect::updateActivity);
+        }
         fade(canvas.gridAlpha, target(m_settings.grid, ActivityLinger));
         // Markers stay a little longer, so that they can still be clicked after panning.
         fade(canvas.markerAlpha, target(m_settings.offscreenMarkers, MarkerLinger));
@@ -2143,6 +2695,8 @@ void InfiniteDesktopEffect::moveWindowOnCanvas(ManagedWindow &window, Canvas &ca
         return;
     }
     window.canvasPos = canvasPos;
+    window.slide.reset();
+    window.beforeFill.reset();
     noteActivity(canvas);
     updateActivity();
     requestRepaint(canvas);
@@ -2180,6 +2734,7 @@ void InfiniteDesktopEffect::resizeWindowOnCanvas(ManagedWindow &window, Canvas &
     if (!client || !client->isResizable()) {
         return;
     }
+    window.beforeFill.reset();
     QRectF rect = start;
     if (edges & Qt::LeftEdge) {
         rect.setLeft(start.left() + delta.x());
@@ -2206,18 +2761,12 @@ void InfiniteDesktopEffect::resizeWindowOnCanvas(ManagedWindow &window, Canvas &
 void InfiniteDesktopEffect::endCanvasResize(ManagedWindow &window)
 {
     windowArranged(window);
-    // The client may still answer the last request: keep the anchor a little longer.
-    QPointer<KWin::EffectWindow> guard(window.effectWindow);
-    QTimer::singleShot(1500ms, this, [this, guard]() {
-        if (ManagedWindow *managed = guard ? record(guard.data()) : nullptr) {
-            managed->resizeAnchor.reset();
-        }
-    });
+    releaseResizeAnchorSoon(window);
 }
 
 void InfiniteDesktopEffect::setResizeCursor(Qt::Edges edges)
 {
-    if (edges == m_resizeCursorEdges) {
+    if (edges == m_resizeCursorEdges || (edges && m_revealIntercepts)) {
         return;
     }
     if (m_resizeCursorEdges) {
@@ -2344,7 +2893,8 @@ CanvasHit InfiniteDesktopEffect::hitTest(const QPointF &pos, KWin::LogicalOutput
     for (auto it = stack.crbegin(); it != stack.crend(); ++it) {
         KWin::EffectWindow *w = *it;
         // The wallpaper is the empty canvas: it never moves and never takes canvas gestures.
-        if (w->isDeleted() || isWallpaperWindow(w)) {
+        // On screen messages (like the zoom level, in the middle of the screen) take no input.
+        if (w->isDeleted() || isWallpaperWindow(w) || isMessageWindow(w)) {
             continue;
         }
         if (ManagedWindow *managed = record(w)) {
@@ -2460,7 +3010,7 @@ InfiniteDesktopEffect::PaintDecision InfiniteDesktopEffect::decide(KWin::EffectW
     }
 
     const qreal zoom = canvas.camera.zoom;
-    const QPointF visualTopLeft = canvas.camera.canvasToScreen(owner->canvasPos, viewport);
+    const QPointF visualTopLeft = canvas.camera.canvasToScreen(drawnCanvasPos(*owner), viewport);
     const QPointF ownerPhysical = toQRectF(owner->effectWindow->frameGeometry()).topLeft();
     QPointF translation;
     if (self) {
@@ -2488,7 +3038,7 @@ std::optional<QPointF> InfiniteDesktopEffect::visualPopupPosition(KWin::Window *
         return std::nullopt;
     }
     const qreal zoom = canvas.camera.zoom;
-    const QPointF ownerVisual = canvas.camera.canvasToScreen(owner.canvasPos, outputRect(output));
+    const QPointF ownerVisual = canvas.camera.canvasToScreen(drawnCanvasPos(owner), outputRect(output));
     QPointF parentVisual;
     if (parent == owner.window.data()) {
         parentVisual = ownerVisual;
@@ -2609,7 +3159,10 @@ void InfiniteDesktopEffect::postPaintScreen()
             return (alpha > 0.0 && alpha < 1.0) || (mode == EffectSettings::Grid::WhileNavigating && alpha > 0.0);
         };
         const bool fading = fadingOrLingering(canvas.gridAlpha, m_settings.grid) || fadingOrLingering(canvas.markerAlpha, m_settings.offscreenMarkers);
-        if (canvas.motion.isActive() || !canvas.edgePanVelocity.isNull() || fading) {
+        const bool sliding = std::any_of(m_windows.cbegin(), m_windows.cend(), [&](const auto &entry) {
+            return entry.second->slide && entry.second->canvasKey == canvas.key;
+        });
+        if (canvas.motion.isActive() || !canvas.edgePanVelocity.isNull() || fading || sliding) {
             requestRepaint(canvas);
         }
     }
@@ -2717,6 +3270,19 @@ bool InfiniteDesktopEffect::blocksDirectScanout() const
 {
     // Transformed windows are marked with an ItemEffect, so KWin keeps them
     // composited on its own; everything else (games!) may use direct scanout.
+    // Except while the plugin paints on top of the windows (map, canvas menu, selection,
+    // markers): with a window covering the screen KWin would show only that window, the
+    // overlay would not appear or update (and still take the input), and the buffers
+    // reused afterwards would get it painted over its old self again and again.
+    if (m_organizer && m_organizer->overlayActive()) {
+        return true;
+    }
+    for (const Canvas &canvas : m_canvases) {
+        KWin::LogicalOutput *output = canvas.markerAlpha > 0.0 && isCurrentCanvas(canvas) ? outputOf(canvas) : nullptr;
+        if (output && !isLocked(output) && !offscreenMarkers(canvas).isEmpty()) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -2812,7 +3378,7 @@ void InfiniteDesktopEffect::updateActivity()
                 transformed = true;
             } else if (mode == WindowMode::Canvas) {
                 Canvas *canvas = canvasByKey(managed->canvasKey);
-                transformed = canvas && isCurrentCanvas(*canvas) && (managed->parked || canvas->navigation || isDirty(*canvas));
+                transformed = canvas && isCurrentCanvas(*canvas) && (managed->parked || canvas->navigation || isDirty(*canvas) || managed->slide);
                 if (!transformed && canvas && managed->window) {
                     // Straddling into another screen: needs clipping there.
                     KWin::LogicalOutput *owner = outputOf(*canvas);
@@ -3041,6 +3607,50 @@ bool InfiniteDesktopEffect::isPlacementEligible(KWin::EffectWindow *w) const
     });
 }
 
+bool InfiniteDesktopEffect::opensInFreeSpace(const ManagedWindow &window) const
+{
+    // Dialogs belong on top of their parent, maximized and tiled windows where KWin put them.
+    const KWin::Window *client = window.window;
+    return m_settings.avoidOverlapOnOpen && client && window.effectWindow->isNormalWindow() && !client->isTransient() && !client->skipTaskbar()
+        && client->maximizeMode() == KWin::MaximizeRestore && !isTiled(window) && modeOf(window) == WindowMode::Canvas;
+}
+
+QPointF InfiniteDesktopEffect::freeSpotFor(const ManagedWindow &window, const QPointF &preferred, const QSizeF &size, const Camera &reference, KWin::LogicalOutput *output) const
+{
+    const Canvas *canvas = m_canvases.find(window.canvasKey);
+    if (!output || !canvas) {
+        return preferred;
+    }
+    const QRectF viewport = outputRect(output);
+    const QRectF area = reference.screenToCanvas(workArea(output), viewport);
+    if (size.width() > area.width() || size.height() > area.height()) {
+        // As large as the screen: it covers others wherever it goes.
+        return preferred;
+    }
+    QList<QRectF> occupied;
+    for (const auto &[w, other] : m_windows) {
+        if (other.get() == &window || other->closed || !other->window || other->canvasKey != window.canvasKey) {
+            continue;
+        }
+        switch (modeOf(*other)) {
+        case WindowMode::Canvas:
+            occupied.append(canvasRect(*other));
+            break;
+        case WindowMode::Pinned:
+            occupied.append(reference.screenToCanvas(toQRectF(w->frameGeometry()), viewport));
+            break;
+        case WindowMode::Tile:
+            if (other->tilePos) {
+                occupied.append(tileCanvasRect(*other, *canvas));
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return findFreeWindowSpot(preferred, size, occupied, FreeSpaceGap);
+}
+
 void InfiniteDesktopEffect::applyPlacement(ManagedWindow &window, const WindowPlacement &placement)
 {
     KWin::Window *client = window.window;
@@ -3102,8 +3712,12 @@ void InfiniteDesktopEffect::applyPlacement(ManagedWindow &window, const WindowPl
             return other->canvasKey == key && (otherPos - canvasPos).manhattanLength() < CascadeOffset;
         });
     };
-    for (int i = 0; i < 10 && occupied(window.canvasPos); ++i) {
-        window.canvasPos += QPointF(CascadeOffset, CascadeOffset);
+    if (opensInFreeSpace(window) && !(placement.maximized && m_settings.restoreWindowSize)) {
+        window.canvasPos = freeSpotFor(window, window.canvasPos, size, atRest, output);
+    } else {
+        for (int i = 0; i < 10 && occupied(window.canvasPos); ++i) {
+            window.canvasPos += QPointF(CascadeOffset, CascadeOffset);
+        }
     }
     const QRectF rect(window.canvasPos, size);
     // While zoomed out the zoom only ends for windows the new window rule lets end it: the
@@ -3394,6 +4008,13 @@ void InfiniteDesktopEffect::triggerAction(ShortcutAction action)
         m_indicatorTimer.start(1200ms);
         break;
     }
+    case ShortcutAction::FillScreen:
+        if (ManagedWindow *managed = record(KWin::effects->activeWindow()); managed && managed->canvasKey == canvas->key) {
+            toggleFillScreen(*managed);
+        } else {
+            qCDebug(KWIN_INFINITEDESKTOP) << "fill screen: the active window is not on this canvas" << KWin::effects->activeWindow();
+        }
+        break;
     case ShortcutAction::ToggleEnabled:
         break;
     case ShortcutAction::NewNote:
