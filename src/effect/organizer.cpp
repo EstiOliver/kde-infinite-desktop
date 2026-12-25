@@ -212,6 +212,13 @@ Organizer::Organizer(InfiniteDesktopEffect *effect, StateStore *store)
 
     // Notes that are already open belong to a companion that was running before the plugin
     // (re)started: ask it to announce them again. Never start it for that.
+    // A new shape (pointing hand over a window on the map, ...): a new picture of it.
+    connect(KWin::effects, &KWin::EffectsHandler::cursorShapeChanged, this, [this]() {
+        if (m_cursorHidden) {
+            m_cursorTexture.reset();
+            repaintOverlay();
+        }
+    });
     QTimer::singleShot(0, this, [this]() {
         QDBusMessage message = QDBusMessage::createMethodCall(QString::fromLatin1(CompanionService), CompanionPath, CompanionInterface,
                                                               QStringLiteral("reannounceNotes"));
@@ -222,6 +229,7 @@ Organizer::Organizer(InfiniteDesktopEffect *effect, StateStore *store)
 
 Organizer::~Organizer()
 {
+    setOwnCursor(false);
     persist();
 }
 
@@ -1102,8 +1110,54 @@ void Organizer::closeOverlay()
     // Labels and icons are cheap to make again; nothing stays in GPU memory at rest.
     m_labels.clear();
     m_icons.clear();
+    setOwnCursor(false);
     m_effect->updateActivity();
     m_effect->updateMouseInterception();
+}
+
+void Organizer::setOwnCursor(bool own)
+{
+    if (own == m_cursorHidden) {
+        return;
+    }
+    m_cursorHidden = own;
+    m_cursorTexture.reset();
+    if (own) {
+        KWin::effects->hideCursor();
+    } else {
+        KWin::effects->showCursor();
+    }
+}
+
+void Organizer::paintCursor(const KWin::RenderViewport &viewport, const KWin::Region &deviceRegion)
+{
+    if (!m_cursorHidden) {
+        return;
+    }
+    if (!m_cursorTexture) {
+        const KWin::PlatformCursorImage cursor = KWin::effects->cursorImage();
+        if (cursor.isNull()) {
+            return;
+        }
+        m_cursorTexture = uploadImage(cursor.image());
+        m_cursorHotSpot = cursor.hotSpot();
+        m_cursorSize = QSizeF(cursor.image().size()) / std::max<qreal>(1.0, cursor.image().devicePixelRatio());
+    }
+    if (!m_cursorTexture) {
+        return;
+    }
+    const qreal scale = viewport.scale();
+    const QPointF topLeft = KWin::effects->cursorPos() - m_cursorHotSpot;
+    KWin::ShaderBinder binder(KWin::ShaderTrait::MapTexture | KWin::ShaderTrait::TransformColorspace);
+    QMatrix4x4 mvp = viewport.projectionMatrix();
+    mvp.translate(std::round(topLeft.x() * scale), std::round(topLeft.y() * scale));
+    binder.shader()->setUniform(KWin::GLShader::Mat4Uniform::ModelViewProjectionMatrix, mvp);
+    const QSizeF size = m_cursorSize * scale;
+    if (deviceRegion == KWin::Region::infinite()) {
+        m_cursorTexture->render(size);
+    } else {
+        m_cursorTexture->render(deviceRegion, size, true);
+    }
 }
 
 void Organizer::beginOverlay(Overlay overlay, KWin::LogicalOutput *output)
@@ -1116,6 +1170,7 @@ void Organizer::beginOverlay(Overlay overlay, KWin::LogicalOutput *output)
     m_overlay = overlay;
     m_overlayOutput = output->name();
     m_pointerPos = KWin::effects->cursorPos();
+    setOwnCursor(true);
     m_effect->updateActivity();
     // The windows below give up the pointer, KWin shows the overlay's cursor.
     m_effect->updateMouseInterception();
@@ -1436,6 +1491,10 @@ Qt::CursorShape Organizer::cursorShape() const
 
 bool Organizer::pointerMotion(const QPointF &pos)
 {
+    if (m_overlay != Overlay::None && pos != m_pointerPos) {
+        // The cursor is drawn by the overlay.
+        repaintOverlay();
+    }
     m_pointerPos = pos;
     // Afterwards: hovering a window on the map or dragging changes the cursor.
     const auto cursor = qScopeGuard([this]() {
@@ -1839,6 +1898,8 @@ void Organizer::paintOverlay(const KWin::RenderTarget &renderTarget, const KWin:
         break;
     }
     }
+    // Last: above the overlay.
+    paintCursor(viewport, deviceRegion);
     glDisable(GL_BLEND);
     Q_UNUSED(scale)
 }

@@ -3934,6 +3934,10 @@ void InfiniteDesktopEffect::zoomToFit(Canvas &canvas, bool toggle)
     if (!output) {
         return;
     }
+    // Left by other means (a click on a window, scrolling, the map): a new overview.
+    if (canvas.beforeOverview && !targetCamera(canvas).fuzzyEquals(canvas.overviewCamera, 1.0)) {
+        canvas.beforeOverview.reset();
+    }
     if (toggle && canvas.beforeOverview) {
         const Camera previous = *canvas.beforeOverview;
         canvas.beforeOverview.reset();
@@ -3958,7 +3962,8 @@ void InfiniteDesktopEffect::zoomToFit(Canvas &canvas, bool toggle)
         return;
     }
     canvas.beforeOverview = Camera{targetCamera(canvas).center, targetCamera(canvas).zoom};
-    animateTo(canvas, fitCamera(boundingRect(rects), outputRect(output), workArea(output), FitMargin, m_settings.minZoom, 1.0));
+    canvas.overviewCamera = fitCamera(boundingRect(rects), outputRect(output), workArea(output), FitMargin, m_settings.minZoom, 1.0);
+    animateTo(canvas, canvas.overviewCamera);
 }
 
 void InfiniteDesktopEffect::goHome(Canvas &canvas, bool toggle)
