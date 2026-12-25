@@ -111,6 +111,8 @@ public:
     }
     bool pointerMotion(const QPointF &pos);
     bool pointerButton(KWin::PointerButtonEvent *event);
+    /// The cursor while an overlay is open: KWin shows it, the windows below get no pointer.
+    Qt::CursorShape cursorShape() const;
     bool pointerAxis(KWin::PointerAxisEvent *event);
     bool keyboardKey(KWin::KeyboardKeyEvent *event);
     void closeOverlay();
@@ -208,6 +210,10 @@ private:
     // Map
     void updateMapView();
     QPointF mapCameraCenter(const QPointF &screenPos) const;
+    /// The canvas window drawn at @p screenPos on the map, if any.
+    ManagedWindow *mapWindowAt(const QPointF &screenPos) const;
+    /// Last pointer position while an overlay is open (for the cursor).
+    QPointF m_pointerPos;
 
     // GL helpers
     KWin::GLTexture *labelTexture(const QString &text, int pixelHeight, const QColor &color);

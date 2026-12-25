@@ -77,4 +77,13 @@ QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const Q
  */
 QPointF findNearestFreeSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap);
 
+/**
+ * Tidy arrangement of @p windows (canvas rects): rows with @p gap between all
+ * windows, about @p aspect (width / height) as a whole, centered where the
+ * windows are now. Rows keep the order of the windows from top to bottom, each
+ * row from left to right. Returns the new top left corner of every window, in
+ * the order of @p windows; sizes stay.
+ */
+QList<QPointF> arrangeWindows(const QList<QRectF> &windows, qreal aspect, qreal gap);
+
 } // namespace InfiniteDesktop

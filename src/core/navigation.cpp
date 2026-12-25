@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <numeric>
 
 namespace InfiniteDesktop
 {
@@ -231,6 +232,73 @@ QPointF findNearestFreeSpot(const QPointF &preferred, const QSizeF &size, const 
         return preferred;
     }
     return closestFreeSpot(preferred, size, occupied, gap);
+}
+
+QList<QPointF> arrangeWindows(const QList<QRectF> &windows, qreal aspect, qreal gap)
+{
+    QList<QPointF> result(windows.size());
+    if (windows.isEmpty()) {
+        return result;
+    }
+    qreal area = 0;
+    qreal widest = 0;
+    QRectF bounds;
+    for (const QRectF &rect : windows) {
+        area += (rect.width() + gap) * (rect.height() + gap);
+        widest = std::max(widest, rect.width());
+        bounds = bounds.isNull() ? rect : bounds.united(rect);
+    }
+    // Rows about as wide as a block of that area with the wanted aspect.
+    const qreal rowWidth = std::max(widest, std::sqrt(area * std::max(aspect, 0.1)));
+
+    QList<int> order(windows.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return windows[a].center().y() < windows[b].center().y();
+    });
+    QList<QList<int>> rows{QList<int>()};
+    qreal width = 0;
+    for (const int index : std::as_const(order)) {
+        const qreal w = windows[index].width();
+        if (!rows.last().isEmpty() && width + gap + w > rowWidth) {
+            rows.append(QList<int>());
+            width = 0;
+        }
+        width += (rows.last().isEmpty() ? 0 : gap) + w;
+        rows.last().append(index);
+    }
+
+    QList<qreal> rowWidths;
+    QList<qreal> rowHeights;
+    qreal totalHeight = -gap;
+    for (QList<int> &row : rows) {
+        std::stable_sort(row.begin(), row.end(), [&](int a, int b) {
+            return windows[a].center().x() < windows[b].center().x();
+        });
+        qreal w = -gap;
+        qreal h = 0;
+        for (const int index : std::as_const(row)) {
+            w += windows[index].width() + gap;
+            h = std::max(h, windows[index].height());
+        }
+        rowWidths.append(w);
+        rowHeights.append(h);
+        totalHeight += h + gap;
+    }
+
+    // Centered on the windows as they were; every row centered, windows centered in their row.
+    const QPointF center = bounds.center();
+    qreal y = center.y() - totalHeight / 2;
+    for (int r = 0; r < rows.size(); ++r) {
+        qreal x = center.x() - rowWidths[r] / 2;
+        for (const int index : std::as_const(rows[r])) {
+            const QRectF &rect = windows[index];
+            result[index] = QPointF(std::round(x), std::round(y + (rowHeights[r] - rect.height()) / 2));
+            x += rect.width() + gap;
+        }
+        y += rowHeights[r] + gap;
+    }
+    return result;
 }
 
 } // namespace InfiniteDesktop

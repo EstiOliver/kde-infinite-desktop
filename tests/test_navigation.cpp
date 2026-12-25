@@ -142,6 +142,34 @@ private Q_SLOTS:
         QVERIFY(!rect.intersects(QRectF(500, -16, 432, 632)));
     }
 
+    void arrangedWindowsDoNotOverlap()
+    {
+        QCOMPARE(arrangeWindows({}, 16.0 / 9.0, 16), QList<QPointF>());
+        // A pile of windows on top of each other, some far away.
+        const QList<QRectF> windows{QRectF(0, 0, 800, 600), QRectF(20, 20, 1000, 700), QRectF(40, 40, 600, 400), QRectF(5000, 3000, 900, 500),
+                                    QRectF(60, 60, 1920, 1080), QRectF(-3000, 200, 400, 900)};
+        const QList<QPointF> spots = arrangeWindows(windows, 16.0 / 9.0, 16);
+        QCOMPARE(spots.size(), windows.size());
+        QRectF arranged;
+        for (int i = 0; i < windows.size(); ++i) {
+            const QRectF rect(spots[i], windows[i].size());
+            for (int k = 0; k < i; ++k) {
+                QVERIFY2(!rect.intersects(QRectF(spots[k], windows[k].size()).adjusted(-15, -15, 15, 15)), qPrintable(QStringLiteral("%1 and %2").arg(i).arg(k)));
+            }
+            arranged = arranged.isNull() ? rect : arranged.united(rect);
+        }
+        // Compact: much smaller than the scattered windows, roughly the screen's shape.
+        QVERIFY(arranged.width() < 5000 && arranged.height() < 3000);
+        QVERIFY(arranged.width() / arranged.height() > 0.8 && arranged.width() / arranged.height() < 3.5);
+        // The window that was furthest left stays in the leftmost position of its row.
+        const QRectF left(spots[5], windows[5].size());
+        for (int i = 0; i < windows.size(); ++i) {
+            if (std::abs(spots[i].y() + windows[i].height() / 2 - left.center().y()) < 1 && i != 5) {
+                QVERIFY(spots[i].x() > left.x());
+            }
+        }
+    }
+
     void windowsGrowAroundTheMiddle()
     {
         // Each window opens on top of the last one, like KWin does when the canvas follows.

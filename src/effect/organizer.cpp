@@ -35,6 +35,7 @@
 #include <QJsonDocument>
 #include <QPainter>
 #include <QPalette>
+#include <QScopeGuard>
 #include <QPainterPath>
 #include <QPen>
 #include <QProcess>
@@ -1102,6 +1103,7 @@ void Organizer::closeOverlay()
     m_labels.clear();
     m_icons.clear();
     m_effect->updateActivity();
+    m_effect->updateMouseInterception();
 }
 
 void Organizer::beginOverlay(Overlay overlay, KWin::LogicalOutput *output)
@@ -1113,7 +1115,10 @@ void Organizer::beginOverlay(Overlay overlay, KWin::LogicalOutput *output)
     }
     m_overlay = overlay;
     m_overlayOutput = output->name();
+    m_pointerPos = KWin::effects->cursorPos();
     m_effect->updateActivity();
+    // The windows below give up the pointer, KWin shows the overlay's cursor.
+    m_effect->updateMouseInterception();
     repaintOverlay();
 }
 
@@ -1392,8 +1397,50 @@ QPointF Organizer::mapCameraCenter(const QPointF &screenPos) const
 
 // ---- Input ------------------------------------------------------------------
 
+ManagedWindow *Organizer::mapWindowAt(const QPointF &screenPos) const
+{
+    KWin::LogicalOutput *output = overlayOutput();
+    Canvas *canvas = output ? m_effect->currentCanvas(output) : nullptr;
+    if (!canvas || !m_map.isValid() || !m_mapPanel.contains(screenPos)) {
+        return nullptr;
+    }
+    const QPointF canvasPos = mapCameraCenter(screenPos);
+    // Topmost first, as the map draws them.
+    const auto stack = KWin::effects->stackingOrder();
+    for (auto it = stack.crbegin(); it != stack.crend(); ++it) {
+        ManagedWindow *managed = m_effect->record(*it);
+        if (managed && !managed->closed && managed->canvasKey == canvas->key && m_effect->modeOf(*managed) == WindowMode::Canvas
+            && m_effect->canvasRect(*managed).contains(canvasPos)) {
+            return managed;
+        }
+    }
+    return nullptr;
+}
+
+Qt::CursorShape Organizer::cursorShape() const
+{
+    switch (m_overlay) {
+    case Overlay::Selection:
+        return Qt::CrossCursor;
+    case Overlay::Map:
+        if (m_mapDragging && m_mapMoved) {
+            return Qt::ClosedHandCursor;
+        }
+        return mapWindowAt(m_pointerPos) ? Qt::PointingHandCursor : Qt::ArrowCursor;
+    case Overlay::Menu:
+    case Overlay::None:
+        break;
+    }
+    return Qt::ArrowCursor;
+}
+
 bool Organizer::pointerMotion(const QPointF &pos)
 {
+    m_pointerPos = pos;
+    // Afterwards: hovering a window on the map or dragging changes the cursor.
+    const auto cursor = qScopeGuard([this]() {
+        m_effect->updateMouseInterception();
+    });
     switch (m_overlay) {
     case Overlay::None:
         return false;
@@ -1442,6 +1489,10 @@ bool Organizer::pointerButton(KWin::PointerButtonEvent *event)
     }
     const bool pressed = event->state == KWin::PointerButtonState::Pressed;
     const QPointF pos = event->position;
+    m_pointerPos = pos;
+    const auto cursor = qScopeGuard([this]() {
+        m_effect->updateMouseInterception();
+    });
     KWin::LogicalOutput *output = overlayOutput();
     if (!output) {
         closeOverlay();
@@ -1528,15 +1579,12 @@ bool Organizer::pointerButton(KWin::PointerButtonEvent *event)
         }
         // A click: a window flies there and ends the map, empty space moves the view.
         const QPointF canvasPos = mapCameraCenter(pos);
-        for (const auto &[w, managed] : m_effect->m_windows) {
-            if (!managed->closed && managed->canvasKey == canvas->key && m_effect->modeOf(*managed) == WindowMode::Canvas
-                && m_effect->canvasRect(*managed).contains(canvasPos)) {
-                ManagedWindow &target = *managed;
-                closeOverlay();
-                // Go there to use it: at 100 %, in the middle of the screen.
-                m_effect->centerWindow(target, true);
-                return true;
-            }
+        if (ManagedWindow *target = mapWindowAt(pos)) {
+            closeOverlay();
+            // Go there to use it: at 100 %, in the middle of the screen.
+            m_effect->noteGlideClick(pos);
+            m_effect->centerWindow(*target, true);
+            return true;
         }
         m_effect->animateTo(*canvas, Camera{canvasPos, m_effect->targetCamera(*canvas).zoom});
         repaintOverlay();
