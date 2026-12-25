@@ -124,6 +124,24 @@ private Q_SLOTS:
         QCOMPARE(findFreeWindowSpot(QPointF(300, 200), size, {other, QRectF(9000, 9000, 800, 600)}, 16), spot);
     }
 
+    void pushedWindowMovesTheLeast()
+    {
+        const QSizeF size(400, 300);
+        QCOMPARE(findNearestFreeSpot(QPointF(100, 100), size, {QRectF(1000, 0, 400, 400)}, 16), QPointF(100, 100));
+
+        // Mostly to the right of the window dropped onto it: pushed out to the right.
+        const QRectF dropped(0, 0, 500, 500);
+        QCOMPARE(findNearestFreeSpot(QPointF(400, 100), size, {dropped}, 16), QPointF(516, 100));
+        // Sticking out below: pushed down.
+        QCOMPARE(findNearestFreeSpot(QPointF(50, 450), size, {dropped}, 16), QPointF(50, 516));
+
+        // Never onto a third window: past it, or the other way.
+        const QPointF spot = findNearestFreeSpot(QPointF(400, 100), size, {dropped, QRectF(516, 0, 400, 600)}, 16);
+        const QRectF rect(spot, size);
+        QVERIFY(!rect.intersects(dropped.adjusted(-16, -16, 16, 16)));
+        QVERIFY(!rect.intersects(QRectF(500, -16, 432, 632)));
+    }
+
     void windowsGrowAroundTheMiddle()
     {
         // Each window opens on top of the last one, like KWin does when the canvas follows.

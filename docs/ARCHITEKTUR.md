@@ -167,6 +167,31 @@ freien Platz mit 16 px Abstand, der der Mitte der überdeckten Fenstergruppe am 
 ins Bild. Dialoge, maximierte,
 gekachelte und bildschirmgroße Fenster bleiben, wo KWin sie hinlegt. Beim Fensterplatz-Gedächtnis ersetzt
 die Regel das Versetzen um 32 px, der gemerkte Platz ist dann nur der Wunschplatz.
+Viele Programme (Browser, Electron, X11) ändern Größe oder Platz kurz nach dem Öffnen noch selbst. Solche
+Änderungen in den ersten 3 s (`NewWindowSettle`) prüft `scheduleFreeSpaceCheck` noch einmal; überdeckt das
+Fenster dann andere, gleitet es an den freien Platz.
+
+**Fenster auseinanderhalten** (`keepWindowsApart`): Hat der Nutzer ein Fenster verschoben oder in der Größe
+geändert (`windowArranged`), schiebt `pushCoveredWindows` jedes Fenster, das es überdeckt, an den nächsten
+freien Platz mit 16 px Abstand (`findNearestFreeSpot`, kleinste Verschiebung). Das bewegte Fenster bleibt
+liegen. Es nehmen dieselben Fenster teil wie beim Öffnen (`keepsApart`), außer Notizen; bildschirmgroße Fenster
+nehmen normal teil. Als gekachelt gilt ein Fenster nur, solange es ganz im Arbeitsbereich liegt (`isTiled`):
+Die Kachel-Skripte hinterlassen Kacheln an Fenstern, die längst mit der Fläche weitergewandert sind. Die Kacheln minimierter Vollbildfenster werden nicht geschoben, aber umgangen.
+Physisch liegt ein geschobenes Fenster sofort am neuen Platz; gezeichnet wird es für die Animationsdauer
+gleitend vom alten dorthin (`ManagedWindow::slide`, `drawnCanvasPos`, Easing wie die Kamera). Verschiebt der
+Nutzer es währenddessen, endet das Gleiten.
+
+**Doppelklick zentriert** (`doubleClickCentersWindow`): Bei 100 % merkt sich der Eingabefilter den letzten
+Linksklick auf ein Fenster und ob es da schon aktiv war. Kommt der zweite Klick in der Doppelklickzeit, war das
+Fenster beim ersten nicht aktiv und ist es nicht ganz zu sehen, fährt `centerWindow` die Kamera hin. Der zweite
+Klick wird geschluckt.
+
+**Bildschirmgroß** (`FillScreen`, `toggleFillScreen`): Das Fenster bekommt den Arbeitsbereich als Canvas-Rechteck,
+ohne maximiert zu werden; Maximieren und Kacheln werden vorher aufgehoben. Ist es zu sehen, füllt es den
+aktuellen Ausschnitt, sonst kehrt die Kamera auf 100 % um das Fenster zurück. `beforeFill` merkt sich das alte
+Rechteck, bis der Nutzer das Fenster verschiebt oder seine Größe ändert; bis dahin gibt das nächste Drücken es
+zurück. `filledToScreen` hält das Fenster aus der Erkennung „rahmenloses Vollbild“ heraus: Bei
+bildschirmgroßem Fenster ohne Rahmen würde es sonst wie ein Spiel am Bildschirm festgehalten.
 
 **Fokus folgt der Maus:** Bekommt ein Fenster den Fokus, weil der Zeiger darauf kam, bewegt sich die Canvas
 nicht (`slotWindowActivated`). Sonst käme das nächste Fenster unter den Zeiger und zöge sie weiter. KWins
@@ -180,6 +205,12 @@ Beim Fokuswechsel schiebt KWin ein Fenster, dessen Titelleiste außerhalb liegt,
 kein Verschieben durch den Nutzer: `isFocusRescue` erkennt es, und das Fenster behält seinen Canvas-Platz.
 
 ### KWin-Rettungsaktionen
+
+Landet ein nicht geparktes Canvas-Fenster ohne Zutun des Nutzers außerhalb aller Bildschirme, wird das nicht
+übernommen, sondern das Fenster wieder an seinen Canvas-Platz gesetzt (`slotFrameGeometryChanged`). Das ist
+meist die späte Antwort eines Wayland-Clients auf ein Configure aus der Zeit, als er geparkt war: KWin
+übernimmt die Position erst mit dem Ack. Sonst landeten nach dem Zoomen alle Fenster am Parkplatz unter dem
+Bildschirm übereinander.
 
 `Workspace::updateClientArea()` ruft `checkWorkspacePosition()` für alle Fenster auf, z.B. wenn sich
 Panels, Monitore oder die Auflösung ändern. Dabei holt KWin Fenster außerhalb des Bildschirms teilweise
@@ -261,7 +292,11 @@ bliebe samt Texturen für immer im Speicher. `repaintClosingWindows()` fordert d
 geparkte Fenster ein Neuzeichnen an der *sichtbaren* Stelle an. Liegt die ebenfalls außerhalb, genügt ein
 einzelnes Pixel, damit die Animation zu Ende läuft (längstens 10 s).
 
-**Direct Scanout:** `blocksDirectScanout()` liefert `false`. Transformierte Fenster werden über
+**Direct Scanout:** `blocksDirectScanout()` liefert `false`, außer solange der Effect über die Fenster
+malt (Karte, Menü der Fläche, Rechteck aufziehen, sichtbare Randmarkierungen). Sonst zeigte KWin bei einem
+bildschirmfüllenden Fenster nur dessen Puffer: Die Karte erschiene nicht oder bliebe stehen (und nähme doch die
+Eingaben), und in wiederverwendeten Puffern würde sie über ihr altes Bild gemalt und immer dunkler.
+Transformierte Fenster werden über
 `KWin::ItemEffect` markiert. KWin legt nur diese Items nicht auf Overlay-Planes und kann alles andere
 (Vollbild-Spiele, Videos) weiterhin direkt ausgeben. In Ruhe ist der Effect komplett aus der Kette
 (`isActive() == false`).

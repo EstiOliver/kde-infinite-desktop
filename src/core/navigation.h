@@ -70,4 +70,11 @@ QPointF findFreeTileSpot(const QPointF &preferredCenter, const QSizeF &size, con
  */
 QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap);
 
+/**
+ * Like findFreeWindowSpot(), but the window moves as little as possible: the
+ * free top left corner closest to @p preferred. Used to push a window out from
+ * under another one.
+ */
+QPointF findNearestFreeSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap);
+
 } // namespace InfiniteDesktop

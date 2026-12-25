@@ -80,6 +80,8 @@ struct EffectSettings
     RevealMode revealMode = RevealMode::Minimal;
     bool newWindowsExitZoom = true;
     bool avoidOverlapOnOpen = true;
+    bool keepWindowsApart = true;
+    bool doubleClickCentersWindow = true;
     bool interactWhileZoomed = true;
     bool clickZoomedWindowFocuses = true;
     bool pinOnAllDesktops = true;
@@ -258,6 +260,17 @@ struct ManagedWindow
         QPointF corner;
     };
     std::optional<ResizeAnchor> resizeAnchor;
+    /// Its canvas rect before "Fill Screen", until the user moves or resizes it (the shortcut toggles).
+    std::optional<QRectF> beforeFill;
+    /// Sized to its screen by "Fill Screen": an ordinary canvas window, never borderless fullscreen.
+    bool filledToScreen = false;
+    /// Pushed aside by another window (keepWindowsApart): drawn gliding from here to canvasPos.
+    struct Slide
+    {
+        QPointF from;
+        TimePoint start;
+    };
+    std::optional<Slide> slide;
     /// The window asked KWin to move it while it was used zoomed out (client side title bar):
     /// the plugin moves it on the canvas, until KWin's move is cancelled the window stays a
     /// canvas window.
@@ -372,6 +385,8 @@ public:
     static bool isWallpaperWindow(KWin::EffectWindow *w);
     /// The canvas rect (frame geometry in canvas coordinates) of a window.
     QRectF canvasRect(const ManagedWindow &window) const;
+    /// Where the window is drawn on the canvas: canvasPos, or on its way there (ManagedWindow::slide).
+    QPointF drawnCanvasPos(const ManagedWindow &window) const;
     QRectF tileCanvasRect(const ManagedWindow &window, const Canvas &canvas) const;
     WindowMode modeOf(const ManagedWindow &window) const;
     /// Fullscreen, or borderless fullscreen (see ManagedWindow::borderlessFullScreen).
@@ -432,8 +447,13 @@ public:
     /// Resizes a window that is only drawn by the plugin; @p delta is in canvas units from @p start.
     void resizeWindowOnCanvas(ManagedWindow &window, Canvas &canvas, Qt::Edges edges, const QRectF &start, const QPointF &delta);
     void endCanvasResize(ManagedWindow &window);
-    /// The user finished moving or resizing a canvas window: areas and groups follow.
+    /// The user finished moving or resizing a canvas window: windows under it make room
+    /// (keepWindowsApart), areas and groups follow.
     void windowArranged(ManagedWindow &window);
+    /// Whether a canvas window is completely on its screen right now.
+    bool isFullyShown(const ManagedWindow &window) const;
+    /// Moves the canvas so that @p window is in the middle of its screen, and activates it.
+    void centerWindow(ManagedWindow &window, bool returnToUnitZoom = false);
     /// Shows the resize cursor for @p edges while the pointer is over a resize zone (none: normal cursor).
     void setResizeCursor(Qt::Edges edges);
     /// Markers of the windows outside the view of @p canvas (empty while they are hidden).
@@ -505,6 +525,9 @@ private:
 
     void loadSettings();
     void setupShortcuts();
+    /// Once: the focus shortcuts move from Meta+Ctrl+Alt+arrows to Meta+Alt+arrows, taking
+    /// them from KWin's own "Switch to Window …", which does not know the canvas.
+    void moveFocusShortcuts();
     void setupWindow(KWin::EffectWindow *w);
     void adoptWindow(KWin::EffectWindow *w, bool newlyMapped);
     void forgetWindow(KWin::EffectWindow *w);
@@ -555,8 +578,23 @@ private:
     bool isPlacementEligible(KWin::EffectWindow *w) const;
     /// Whether a new window is moved off other windows when it opens (avoidOverlapOnOpen).
     bool opensInFreeSpace(const ManagedWindow &window) const;
+    /// A new window that resizes or moves itself right after opening (browsers, Electron, X11
+    /// apps): it goes to free space again, with its final geometry.
+    void scheduleFreeSpaceCheck(ManagedWindow &window);
     /// Closest spot to @p preferred where a window of @p size touches no other window on its canvas.
     QPointF freeSpotFor(const ManagedWindow &window, const QPointF &preferred, const QSizeF &size, const Camera &reference, KWin::LogicalOutput *output) const;
+    /// In a KWin tile right now. A window that still names a tile but was moved off it with the
+    /// canvas (the tile scripts leave such stale tiles behind) is not.
+    bool isTiled(const ManagedWindow &window) const;
+    /// Whether a window pushes and is pushed by other windows (keepWindowsApart).
+    bool keepsApart(const ManagedWindow &window) const;
+    /// Pushes the windows that @p window covers to the closest free spots next to them.
+    void pushCoveredWindows(ManagedWindow &window);
+    /// Resizes the window to its screen's work area, or back ("Fill Screen").
+    void toggleFillScreen(ManagedWindow &window);
+    /// Gives a canvas window a new canvas rect; the top left corner stays whatever size the client picks.
+    void setCanvasGeometry(ManagedWindow &window, Canvas &canvas, KWin::LogicalOutput *output, const QRectF &rect);
+    void releaseResizeAnchorSoon(ManagedWindow &window);
     void applyPlacement(ManagedWindow &window, const WindowPlacement &placement);
     void rememberPlacement(ManagedWindow &window);
     static OutputIdentity identityOf(const KWin::LogicalOutput *output);

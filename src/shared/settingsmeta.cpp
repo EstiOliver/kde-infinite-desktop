@@ -63,6 +63,8 @@ const QList<SettingsEntryMeta> &settingsEntries()
         {"RevealMode", "windows", nullptr, kli18n("center,scroll,follow"), "RevealOnActivate"},
         {"NewWindowsExitZoom", "windows", nullptr, kli18n("open,launch,new,zoom"), nullptr},
         {"AvoidOverlapOnOpen", "windows", nullptr, kli18n("open,new,place,placement,overlap,stack,free,space,cascade"), nullptr},
+        {"KeepWindowsApart", "windows", nullptr, kli18n("overlap,push,stack,free,space,move,apart,collide"), nullptr},
+        {"DoubleClickCentersWindow", "windows", nullptr, kli18n("double click,center,middle,jump,reveal,offscreen"), nullptr},
         {"InteractWhileZoomed", "windows", nullptr, kli18n("interact,use,type,click,scroll,zoomed,overview,notes"), nullptr},
         {"ClickZoomedWindowFocuses", "windows", nullptr, kli18n("click,overview,open,focus"), nullptr},
         {"PinOnAllDesktops", "windows", nullptr, kli18n("sticky,picture in picture,pip,fixed"), nullptr},

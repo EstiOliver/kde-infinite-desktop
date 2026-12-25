@@ -84,6 +84,12 @@ const QColor AreaColors[AreaStore::Colors] = {
 };
 const QColor AccentColor(0x3d, 0xae, 0xe9);
 const QColor NoteColor(0xf7, 0xd5, 0x4e);
+// The map: dark, with red windows.
+const QColor MapBackground(0x12, 0x12, 0x14);
+const QColor MapWindow(0xd6, 0x2f, 0x3a);
+const QColor MapActiveWindow(0xff, 0x6b, 0x6b);
+/// Distance of the map from the top left corner of the work area.
+constexpr qreal MapMargin = 16.0;
 
 QRectF rectOf(const KWin::LogicalOutput *output)
 {
@@ -1350,9 +1356,10 @@ void Organizer::updateMapView()
     }
     const QRectF viewport = rectOf(output);
     const QRectF area = m_effect->workArea(output);
-    const qreal share = std::clamp(m_effect->settings().mapSize, 30, 95) / 100.0;
+    const qreal share = std::clamp(m_effect->settings().mapSize, 15, 95) / 100.0;
     const QSizeF panelSize(area.width() * share, area.height() * share);
-    m_mapPanel = QRectF(area.center() - QPointF(panelSize.width() / 2, panelSize.height() / 2), panelSize);
+    // In the top left corner, out of the way of the windows.
+    m_mapPanel = QRectF(area.topLeft() + QPointF(MapMargin, MapMargin), panelSize);
 
     QList<QRectF> content;
     for (const auto &[w, managed] : m_effect->m_windows) {
@@ -1526,7 +1533,8 @@ bool Organizer::pointerButton(KWin::PointerButtonEvent *event)
                 && m_effect->canvasRect(*managed).contains(canvasPos)) {
                 ManagedWindow &target = *managed;
                 closeOverlay();
-                m_effect->activateAndReveal(target, false);
+                // Go there to use it: at 100 %, in the middle of the screen.
+                m_effect->centerWindow(target, true);
                 return true;
             }
         }
@@ -1718,10 +1726,9 @@ void Organizer::paintOverlay(const KWin::RenderTarget &renderTarget, const KWin:
         if (!m_map.isValid()) {
             break;
         }
-        const QPalette palette = QGuiApplication::palette();
-        fillRects({screen}, QColor(0, 0, 0), 0.35, renderTarget, viewport, deviceRegion);
-        fillRects({m_mapPanel}, palette.color(QPalette::Window), 0.94, renderTarget, viewport, deviceRegion);
-        fillRects(outlines({m_mapPanel}, 1.0), palette.color(QPalette::WindowText), 0.2, renderTarget, viewport, deviceRegion);
+        // Opaque: everything of the map is painted fresh on a clean background each frame.
+        fillRects({m_mapPanel}, MapBackground, 1.0, renderTarget, viewport, deviceRegion);
+        fillRects(outlines({m_mapPanel}, 1.0), Qt::white, 0.15, renderTarget, viewport, deviceRegion);
 
         // Areas and groups first, windows on top, the visible rect over all.
         for (const Area &area : areasOf(*canvas)) {
@@ -1768,18 +1775,19 @@ void Organizer::paintOverlay(const KWin::RenderTarget &renderTarget, const KWin:
                 icons.append({w, rect});
             }
         }
-        fillRects(windows, palette.color(QPalette::Base), 1.0, renderTarget, viewport, deviceRegion);
-        fillRects(outlines(windows, 1.0), palette.color(QPalette::WindowText), 0.45, renderTarget, viewport, deviceRegion);
+        fillRects(windows, MapWindow, 0.85, renderTarget, viewport, deviceRegion);
+        fillRects(outlines(windows, 1.0), MapBackground, 1.0, renderTarget, viewport, deviceRegion);
         fillRects(notes, NoteColor, 1.0, renderTarget, viewport, deviceRegion);
-        fillRects(outlines(active, 2.0), palette.color(QPalette::Highlight), 1.0, renderTarget, viewport, deviceRegion);
+        fillRects(active, MapActiveWindow, 1.0, renderTarget, viewport, deviceRegion);
+        fillRects(outlines(active, 2.0), Qt::white, 0.9, renderTarget, viewport, deviceRegion);
         for (const auto &[w, rect] : std::as_const(icons)) {
             const qreal size = std::min({rect.width(), rect.height(), 48.0}) * 0.6;
             const int pixels = std::max(8, int(std::lround(size * scale)));
             drawTexture(iconTexture(w, pixels), rect.center() - QPointF(size / 2, size / 2), 1.0, renderTarget, viewport, deviceRegion);
         }
         const QRectF visible = m_map.toScreen(canvas->camera.visibleCanvasRect(screen)).intersected(m_mapPanel);
-        fillRects({visible}, palette.color(QPalette::Highlight), 0.12, renderTarget, viewport, deviceRegion);
-        fillRects(outlines({visible}, 2.0), palette.color(QPalette::Highlight), 1.0, renderTarget, viewport, deviceRegion);
+        fillRects({visible}, Qt::white, 0.06, renderTarget, viewport, deviceRegion);
+        fillRects(outlines({visible}, 1.5), Qt::white, 0.7, renderTarget, viewport, deviceRegion);
         break;
     }
     }

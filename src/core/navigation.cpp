@@ -158,15 +158,47 @@ QPointF findFreeTileSpot(const QPointF &preferredCenter, const QSizeF &size, con
     return QPointF(preferredCenter.x() - size.width() / 2, preferredCenter.y() - size.height() / 2);
 }
 
+namespace
+{
+
+bool isFreeSpot(const QRectF &rect, const QList<QRectF> &occupied, qreal gap)
+{
+    return std::none_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &other) {
+        return other.adjusted(-gap, -gap, gap, gap).intersects(rect);
+    });
+}
+
+/// The free top left corner closest to @p aim. The closest free spot touches an edge (plus
+/// gap) of an occupied rect, or is level with the aim.
+QPointF closestFreeSpot(const QPointF &aim, const QSizeF &size, const QList<QRectF> &occupied, qreal gap)
+{
+    QList<qreal> xs{aim.x()};
+    QList<qreal> ys{aim.y()};
+    for (const QRectF &other : occupied) {
+        xs << other.right() + gap << other.left() - gap - size.width();
+        ys << other.bottom() + gap << other.top() - gap - size.height();
+    }
+    // Right of everything is always free, so there is always a best one.
+    QPointF best = aim;
+    qreal bestDistance = std::numeric_limits<qreal>::max();
+    for (const qreal x : std::as_const(xs)) {
+        for (const qreal y : std::as_const(ys)) {
+            const QPointF delta = QPointF(x, y) - aim;
+            const qreal distance = QPointF::dotProduct(delta, delta);
+            if (distance < bestDistance && isFreeSpot(QRectF(QPointF(x, y), size), occupied, gap)) {
+                best = QPointF(x, y);
+                bestDistance = distance;
+            }
+        }
+    }
+    return best;
+}
+
+} // namespace
+
 QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap)
 {
-    const auto isFree = [&](const QPointF &topLeft) {
-        const QRectF rect(topLeft, size);
-        return std::none_of(occupied.cbegin(), occupied.cend(), [&](const QRectF &other) {
-            return other.adjusted(-gap, -gap, gap, gap).intersects(rect);
-        });
-    };
-    if (isFree(preferred)) {
+    if (isFreeSpot(QRectF(preferred, size), occupied, gap)) {
         return preferred;
     }
 
@@ -190,29 +222,15 @@ QPointF findFreeWindowSpot(const QPointF &preferred, const QSizeF &size, const Q
         totalArea += area;
     }
     middle /= totalArea;
+    return closestFreeSpot(middle - QPointF(size.width() / 2, size.height() / 2), size, occupied, gap);
+}
 
-    // The closest free spot touches an edge (plus gap) of an occupied rect, or is level with
-    // the middle.
-    QList<qreal> xs{middle.x() - size.width() / 2};
-    QList<qreal> ys{middle.y() - size.height() / 2};
-    for (const QRectF &other : occupied) {
-        xs << other.right() + gap << other.left() - gap - size.width();
-        ys << other.bottom() + gap << other.top() - gap - size.height();
+QPointF findNearestFreeSpot(const QPointF &preferred, const QSizeF &size, const QList<QRectF> &occupied, qreal gap)
+{
+    if (isFreeSpot(QRectF(preferred, size), occupied, gap)) {
+        return preferred;
     }
-    // Right of everything is always free, so there is always a best one.
-    QPointF best = preferred;
-    qreal bestDistance = std::numeric_limits<qreal>::max();
-    for (const qreal x : std::as_const(xs)) {
-        for (const qreal y : std::as_const(ys)) {
-            const QPointF delta = QPointF(x + size.width() / 2, y + size.height() / 2) - middle;
-            const qreal distance = QPointF::dotProduct(delta, delta);
-            if (distance < bestDistance && isFree(QPointF(x, y))) {
-                best = QPointF(x, y);
-                bestDistance = distance;
-            }
-        }
-    }
-    return best;
+    return closestFreeSpot(preferred, size, occupied, gap);
 }
 
 } // namespace InfiniteDesktop

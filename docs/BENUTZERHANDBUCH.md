@@ -156,7 +156,8 @@ immer). Weitere Wege: die Taskleiste, Alt+Tab und Meta + Alt + W (alle Fenster z
 
 Alle Kürzel sind frei änderbar – in der Einstellungs-App (Seite *Tastenkürzel*) oder unter
 *Systemeinstellungen → Tastatur → Tastenkürzel → KWin*. Die Standardbelegung kollidiert mit keinem
-Standardkürzel von Plasma 6.8.
+Standardkürzel von Plasma 6.8, bis auf Meta + Alt + Pfeiltasten: Die übernimmt das Plugin einmalig von KWins
+eigenem Fensterwechsel nach Richtung, solange der noch seine Standardbelegung hat.
 
 | Kürzel | Aktion |
 |---|---|
@@ -167,11 +168,12 @@ Standardkürzel von Plasma 6.8.
 | Meta + Alt + H | Zum Ursprung der Fläche (nochmal: zurück) |
 | Meta + Alt + C | Aktives Fenster in die Mitte holen |
 | Meta + Alt + Umschalt + Pfeiltasten | Ansicht verschieben |
-| Meta + Strg + Alt + Pfeiltasten | Zum nächsten Fenster in dieser Richtung springen |
+| Meta + Alt + Pfeiltasten | Zum nächsten Fenster in dieser Richtung springen (ersetzt KWins „Zum Fenster links/rechts/oben/unten wechseln“, das die Fläche nicht kennt) |
 | Meta + Alt + 1 … 4 | Lesezeichen 1 … 4 anspringen |
 | Meta + Strg + Alt + 1 … 4 | Aktuelle Ansicht als Lesezeichen 1 … 4 speichern |
 | Meta + Alt + T | Fenster an den Bildschirm anpinnen / lösen |
 | Meta + Alt + Umschalt + T | Fenster anpinnen **und immer im Vordergrund** (bei einem schon angepinnten Fenster: zusätzlich im Vordergrund) / lösen |
+| Meta + Alt + F | Aktives Fenster bildschirmgroß machen, ohne Maximieren oder Vollbild (nochmal: alte Größe) |
 | *(frei)* | Gesten pausieren / fortsetzen |
 | Meta + Alt + N | Neue Notiz an der Mausposition |
 | Meta + Alt + Umschalt + N | Alle Notizen aus- / einblenden |
@@ -187,6 +189,20 @@ Standardkürzel von Plasma 6.8.
 Kamera automatisch hin (*„Aktivierte Fenster ins Bild holen“*). Wahlweise nur so weit wie nötig oder
 genau in die Mitte. Fenster außerhalb des Bildes zeigen außerdem
 [Markierungen am Bildschirmrand](#fenster-außerhalb-des-bildes-wiederfinden).
+
+**Doppelklick holt ein Fenster in die Mitte:** Ragt ein Fenster, das nicht das aktive war, über den
+Bildschirmrand hinaus, holt ein Doppelklick darauf es in die Mitte des Bildschirms (*„Fenster mit Doppelklick
+in die Mitte holen“*). Der erste Klick aktiviert es wie gewohnt, den zweiten bekommt das Fenster nicht.
+
+**Fenster halten Abstand:** Schiebst oder vergrößerst du ein Fenster über andere, machen diese Platz: Jedes
+gleitet an die nächste freie Stelle daneben (*„Fenster auseinanderhalten“*). Das Fenster, das du bewegt
+hast, bleibt, wo du es hingelegt hast. Dialoge, maximierte, gekachelte und angepinnte Fenster bleiben, wo sie
+sind.
+
+**Bildschirmgroß (Meta + Alt + F):** Das aktive Fenster füllt den Bildschirm, bleibt aber ein normales Fenster
+auf der Fläche – nicht maximiert und nicht im Vollbild: Es bewegt sich mit der Fläche, neue Fenster öffnen
+daneben statt darunter, und es schiebt andere weg und wird geschoben wie jedes andere Fenster. Nochmal Meta + Alt + F gibt ihm seine alte Größe und
+seinen alten Platz zurück.
 
 **Anpinnen (Meta + Alt + T):** Ein angepinntes Fenster bleibt an seiner Stelle auf dem Bildschirm und wird
 vom Verschieben und Zoomen der Fläche nicht beeinflusst – praktisch für Chat, Musik, Notizen oder ein
@@ -307,11 +323,11 @@ Mit **Meta + Alt + B** ziehst du einen Bereich auf: einen benannten Teil der Fl�
 
 ### Die Karte
 
-**Meta + Alt + M** zeigt eine Karte der ganzen Fläche dieses Bildschirms mit allen Fenstern, Notizen
-(gelb), Gruppen und Bereichen. Das helle Rechteck ist der sichtbare Ausschnitt.
+**Meta + Alt + M** zeigt oben links eine dunkle Karte der ganzen Fläche dieses Bildschirms: Fenster rot (das
+aktive heller), Notizen gelb, dazu Gruppen und Bereiche. Das weiße Rechteck ist der sichtbare Ausschnitt.
 
 - **Ziehen** verschiebt die Kamera, **Klick** auf eine freie Stelle fährt dorthin.
-- **Klick auf ein Fenster** fliegt zu ihm und schließt die Karte.
+- **Klick auf ein Fenster** fliegt zu ihm, auf 100 % und in die Bildschirmmitte, und schließt die Karte.
 - Das **Mausrad** zoomt, **Esc**, Rechtsklick oder ein Klick neben die Karte schließt sie.
 
 ## Mehrere Bildschirme
